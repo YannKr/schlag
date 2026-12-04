@@ -92,11 +92,19 @@ export class AudioEngine {
    * run, so we piggy-back the TTS prewarm on the same gesture that unlocks
    * Web Audio. This cuts first-utterance latency on web the same way the
    * cold-start prewarm does on native.
+   * Firefox is excluded, see below.
    */
   unlockWebAudio(): void {
     if (Platform.OS === 'web' && this.toneGenerator instanceof ToneGeneratorWeb) {
       this.toneGenerator.unlockAudioContext();
-      SpeechEngine.prewarm(this.getActiveVoice());
+      // Firefox plays the zero-volume prewarm utterance as an audible glitch
+      // through the OS voice, and tab mute does not silence it. Firefox does
+      // not need a gesture to unlock speech, so skip the prewarm there.
+      const isFirefox =
+        typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent ?? '');
+      if (!isFirefox) {
+        SpeechEngine.prewarm(this.getActiveVoice());
+      }
     }
   }
 

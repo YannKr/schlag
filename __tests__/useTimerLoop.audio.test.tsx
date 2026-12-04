@@ -215,6 +215,55 @@ describe('useTimerLoop completion flourish', () => {
 });
 
 // ---------------------------------------------------------------------------
+// Boundary beeps
+// ---------------------------------------------------------------------------
+
+describe('useTimerLoop boundary beeps', () => {
+  it('plays only the end beep at a work-to-work boundary', async () => {
+    // The end double-beep and the next start beep are the same pitch at
+    // full scale. Played together they sum past full scale and clip.
+    render();
+    await startWorkout(makeSequence());
+
+    runLoop(5500);
+
+    expect(audio().playIntervalEnd).toHaveBeenCalledTimes(1);
+    // Only the start beep of the first interval.
+    expect(audio().playIntervalStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('still plays the start beep after a rest, where the end beep is suppressed', async () => {
+    render();
+    await startWorkout(
+      makeSequence({
+        repeat_count: 2,
+        rest_between_sets_seconds: 2,
+        intervals: [
+          { id: 'int-1', name: 'Push', duration_seconds: 5, color: '#E63946', note: '' },
+        ],
+      }),
+    );
+
+    runLoop(7500);
+
+    expect(audio().playIntervalStart).toHaveBeenCalledTimes(2);
+  });
+
+  it('still plays the start beep when the user continues after the end beep has finished', async () => {
+    render();
+    await startWorkout(makeSequence({ auto_advance: false }));
+
+    runLoop(6000);
+    act(() => {
+      hook.skip();
+    });
+    runLoop(200);
+
+    expect(audio().playIntervalStart).toHaveBeenCalledTimes(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Interval name announcement
 // ---------------------------------------------------------------------------
 

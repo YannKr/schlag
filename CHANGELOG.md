@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.3.4] - 2026-12-04
+
+### Fixed
+- **The beeps at an interval boundary no longer distort.** When one work interval followed another, the end double-beep and the start beep of the next interval played at the same time. Both are 440 Hz at full scale, so their sum reached 1.86 times full scale and the output clipped it (21% harmonic distortion, measured on the web build). It sounded like a broken speaker. The start beep is now left out when it would play within 250 ms of the end double-beep. The start beep still plays after a rest and when you continue by hand.
+- **Firefox no longer makes a noise when a workout starts.** On the Start tap the app speaks one silent space to load the voice. Firefox gives that utterance to the system voice, which plays it as a short glitch even at zero volume, and muting the tab does not stop it. Firefox does not need this step, so the app skips it there. Other browsers keep it.
+
 ## [0.3.3.3] - 2026-11-19
 
 ### Changed

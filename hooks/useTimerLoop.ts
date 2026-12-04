@@ -41,6 +41,9 @@ import {
 
 const NATIVE_TICK_INTERVAL_MS = 100;
 
+/** How long after the end double-beep (210ms) a start beep is dropped. */
+const END_BEEP_GUARD_MS = 250;
+
 // ---------------------------------------------------------------------------
 // Hook return type
 // ---------------------------------------------------------------------------
@@ -104,6 +107,12 @@ export function useTimerLoop(): UseTimerLoopReturn {
   // cue for the same interval, which can arrive on the next tick, does not
   // announce it a second time.
   const announcedByEndRef = useRef<string | null>(null);
+
+  // When the end double-beep was last played. The start beep of the next
+  // interval is the same pitch at full scale; played over the double-beep
+  // the two sum past full scale and clip. Held across ticks because the end
+  // cue can pre-fire one tick before the start cue.
+  const endBeepAtRef = useRef(0);
 
   // -----------------------------------------------------------------------
   // State — drives UI re-renders.
@@ -206,9 +215,17 @@ export function useTimerLoop(): UseTimerLoopReturn {
         // When a rest period ends, suppress the intervalEnd double-beep (the
         // voice announcement still fires below). This prevents a burst of
         // beeps at the rest-to-work transition.
-        const toPlay = endContext?.endedDuringRest
+        let toPlay = endContext?.endedDuringRest
           ? cues.filter((c) => c !== 'intervalEnd')
           : cues;
+        // The end double-beep already marks the boundary: drop the start
+        // beep that would play over it.
+        if (toPlay.includes('intervalEnd')) {
+          endBeepAtRef.current = Date.now();
+        }
+        if (Date.now() - endBeepAtRef.current < END_BEEP_GUARD_MS) {
+          toPlay = toPlay.filter((c) => c !== 'intervalStart');
+        }
         if (toPlay.length > 0) {
           dispatchAudioCues(toPlay, sequenceRef.current);
         }

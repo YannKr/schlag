@@ -181,6 +181,25 @@ describe('AudioEngine.unlockWebAudio', () => {
     expect(mockPrewarm).toHaveBeenCalledWith(null);
   });
 
+  it('skips the TTS prewarm on Firefox, where the silent utterance is audible', () => {
+    mockPlatformOS = 'web';
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0' },
+      configurable: true,
+    });
+    try {
+      const engine = new AudioEngine();
+      engine.unlockWebAudio();
+
+      expect(mockWebUnlock).toHaveBeenCalledTimes(1);
+      expect(mockPrewarm).not.toHaveBeenCalled();
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'navigator', original);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  });
+
   it('is a no-op on native platforms', () => {
     mockPlatformOS = 'ios';
     const engine = new AudioEngine();
