@@ -77,42 +77,81 @@ interface Capture {
  * Record what the app sends to the audio destination. Every connection to
  * the destination is routed through a recording node first, so the record
  * is the final signal, after the app's own output bus.
+ *
+ * The recorder is an AudioWorklet: it runs on the audio thread and gets
+ * every sample, however busy the page is. (A ScriptProcessorNode runs on
+ * the main thread and drops blocks on a slow machine.) The context is held
+ * suspended until the recorder is in place, so the first beep is on record.
  */
 async function installCapture(page: Page, sequence = makeSequence()) {
-  await page.addInitScript((sequence) => {
+  await page.addInitScript((seq) => {
     // react-native-mmkv on web: "<instance id>\\<key>" in localStorage.
-    localStorage.setItem('schlag-storage\\schlag.sequences', JSON.stringify([sequence]));
+    localStorage.setItem('schlag-storage\\schlag.sequences', JSON.stringify([seq]));
 
     const tap = {
       sampleRate: 0,
-      blocks: [] as Array<{ t: number; data: Float32Array }>,
+      blocks: [] as Array<{ frame: number; data: Float32Array }>,
       spoken: [] as string[],
     };
     (window as unknown as { __audioTap: typeof tap }).__audioTap = tap;
 
+    const recorderSource = `
+      registerProcessor('tap-recorder', class extends AudioWorkletProcessor {
+        constructor() {
+          super();
+          this.buffer = new Float32Array(4096);
+          this.filled = 0;
+          this.startFrame = 0;
+        }
+        process(inputs) {
+          const input = inputs[0] && inputs[0][0];
+          if (this.filled === 0) this.startFrame = currentFrame;
+          if (input) this.buffer.set(input, this.filled);
+          else this.buffer.fill(0, this.filled, this.filled + 128);
+          this.filled += 128;
+          if (this.filled === this.buffer.length) {
+            this.port.postMessage({ frame: this.startFrame, data: this.buffer.slice() });
+            this.filled = 0;
+          }
+          return true;
+        }
+      });
+    `;
+    const recorderUrl = URL.createObjectURL(
+      new Blob([recorderSource], { type: 'application/javascript' }),
+    );
+
     const taps = new WeakMap<BaseAudioContext, AudioNode>();
-    const recorders = new WeakSet<AudioNode>();
     const connect = AudioNode.prototype.connect as (...args: unknown[]) => unknown;
+    const NativeAudioContext = window.AudioContext;
+
+    window.AudioContext = class extends NativeAudioContext {
+      constructor(options?: AudioContextOptions) {
+        super(options);
+        tap.sampleRate = this.sampleRate;
+
+        const entry = this.createGain();
+        connect.call(entry, this.destination);
+        taps.set(this, entry);
+
+        // Hold the context until the recorder listens.
+        const resume = super.resume.bind(this);
+        const ready = this.audioWorklet.addModule(recorderUrl).then(() => {
+          const recorder = new AudioWorkletNode(this, 'tap-recorder', {
+            numberOfInputs: 1,
+            numberOfOutputs: 0,
+          });
+          recorder.port.onmessage = (e) => tap.blocks.push(e.data);
+          connect.call(entry, recorder);
+        });
+        this.resume = () => ready.then(resume);
+        void super.suspend().then(() => this.resume());
+      }
+    };
 
     AudioNode.prototype.connect = function (this: AudioNode, ...args: unknown[]) {
-      const destination = args[0];
-      if (destination instanceof AudioDestinationNode && !recorders.has(this)) {
-        const ctx = this.context;
-        let entry = taps.get(ctx);
-        if (!entry) {
-          entry = ctx.createGain();
-          const recorder = ctx.createScriptProcessor(4096, 1, 1);
-          recorders.add(recorder);
-          tap.sampleRate = ctx.sampleRate;
-          recorder.onaudioprocess = (e) => {
-            const input = e.inputBuffer.getChannelData(0);
-            tap.blocks.push({ t: e.playbackTime, data: new Float32Array(input) });
-            e.outputBuffer.getChannelData(0).set(input);
-          };
-          connect.call(entry, recorder);
-          connect.call(recorder, ctx.destination);
-          taps.set(ctx, entry);
-        }
+      const entry = taps.get(this.context);
+      if (args[0] instanceof AudioDestinationNode && entry && this !== entry) {
         return connect.call(this, entry, ...args.slice(1));
       }
       return connect.apply(this, args);
@@ -135,7 +174,7 @@ async function readCapture(page: Page): Promise<Capture> {
       window as unknown as {
         __audioTap: {
           sampleRate: number;
-          blocks: Array<{ t: number; data: Float32Array }>;
+          blocks: Array<{ frame: number; data: Float32Array }>;
           spoken: string[];
         };
       }
@@ -148,19 +187,18 @@ async function readCapture(page: Page): Promise<Capture> {
     const JOIN_MS = 100;
 
     const events: Array<{ startMs: number; durationMs: number; peak: number }> = [];
-    let contiguous = true;
+    let contiguous = blocks.length > 0;
     let current: { start: number; end: number; peak: number } | null = null;
 
     for (let b = 0; b < blocks.length; b++) {
       const block = blocks[b];
-      if (b > 0) {
-        const expected = blocks[b - 1].t + blocks[b - 1].data.length / sampleRate;
-        if (Math.abs(block.t - expected) > 1 / sampleRate) contiguous = false;
+      if (b > 0 && block.frame !== blocks[b - 1].frame + blocks[b - 1].data.length) {
+        contiguous = false;
       }
       for (let i = 0; i < block.data.length; i++) {
         const value = Math.abs(block.data[i]);
         if (value <= SILENCE) continue;
-        const t = (block.t + i / sampleRate) * 1000;
+        const t = ((block.frame + i) / sampleRate) * 1000;
         if (current && t - current.end <= JOIN_MS) {
           current.end = t;
           current.peak = Math.max(current.peak, value);
@@ -321,9 +359,8 @@ test.describe('Audio output', () => {
       makeSequence(DOUBLE_SKIPS * 2 + 4),
     );
 
-    // No check that the record is complete: sixteen skips keep the page
-    // busy and the recorder can miss a block. A missed block can only hide
-    // samples. It cannot make a peak that was not there.
+    expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+
     const single = capture.events[0].peak;
     const loudest = Math.max(...capture.events.map((e) => e.peak));
 
