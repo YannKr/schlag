@@ -1167,11 +1167,10 @@ describe('Audio cue detection (getAudioCuesToFire)', () => {
 
     expect(engine.consumeEndCueContext()).toEqual({
       nextIntervalName: 'Pull',
-      endedDuringRest: false,
     });
   });
 
-  it('flags the end cue that closes a rest period', () => {
+  it('names the work interval that follows a rest period', () => {
     const seq = makeSequence({
       repeat_count: 2,
       rest_between_sets_seconds: 5,
@@ -1190,7 +1189,6 @@ describe('Audio cue detection (getAudioCuesToFire)', () => {
 
     expect(engine.consumeEndCueContext()).toEqual({
       nextIntervalName: 'Work',
-      endedDuringRest: true,
     });
   });
 
@@ -1758,5 +1756,129 @@ describe('Edge cases', () => {
     const freshState = engine.getState()!;
     expect(freshState.status).toBe('running');
     expect(freshState.currentRound).toBe(1);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Tone plan
+// ---------------------------------------------------------------------------
+
+describe('TimerEngine.getUpcomingCues', () => {
+  const PLAN = { horizonMs: 600_000, beeps: true, halfway: false };
+
+  /** Tones planned at the start of the current interval. */
+  function tonesAtCurrentStart(): ToneName[] {
+    const state = engine.getState()!;
+    const startMs = state.absoluteStartTime + state.pausedElapsed;
+    return engine
+      .getUpcomingCues(PLAN)
+      .filter((c) => c.atMs === startMs)
+      .map((c) => c.tone);
+  }
+
+  it('returns nothing when no workout is active', () => {
+    expect(engine.getUpcomingCues(PLAN)).toEqual([]);
+  });
+
+  it('plans the start beep for the first interval', () => {
+    engine.startWorkout(makeSequence());
+    expect(tonesAtCurrentStart()).toEqual(['intervalStart']);
+  });
+
+  it('plans no start beep for an interval reached by auto-advance from work', () => {
+    engine.startWorkout(makeSequence());
+    advanceTime(10_100);
+    engine.tick();
+
+    expect(engine.getState()!.currentIntervalIndex).toBe(1);
+    // Only the end double-beep of the first interval sits on the boundary.
+    expect(tonesAtCurrentStart()).toEqual(['intervalEnd']);
+  });
+
+  it('plans the start beep for the interval after a rest', () => {
+    engine.startWorkout(
+      makeSequence({ repeat_count: 2, rest_between_sets_seconds: 5, intervals: [makeInterval()] }),
+    );
+    advanceTime(10_100);
+    engine.tick();
+    expect(engine.getState()!.isRestBetweenSets).toBe(true);
+
+    advanceTime(5_000);
+    engine.tick();
+    expect(engine.getState()!.currentRound).toBe(2);
+    expect(tonesAtCurrentStart()).toEqual(['intervalStart']);
+  });
+
+  it('plans the start beep for an interval the user skipped to', () => {
+    engine.startWorkout(makeSequence());
+    advanceTime(4_000);
+    engine.skip();
+    expect(tonesAtCurrentStart()).toEqual(['intervalStart']);
+  });
+
+  it('plans no start beep after a restore', () => {
+    engine.startWorkout(makeSequence());
+    const session = engine.saveSession()!;
+
+    const restored = new TimerEngine();
+    restored.restoreSession(session, makeSequence());
+    const tones = restored.getUpcomingCues(PLAN).map((c) => c.tone);
+    expect(tones).not.toContain('intervalStart');
+  });
+
+  it('plans nothing while paused and shifts the plan on resume', () => {
+    engine.startWorkout(makeSequence());
+    const before = engine.getUpcomingCues(PLAN).find((c) => c.tone === 'intervalEnd')!;
+
+    advanceTime(2_000);
+    engine.pause();
+    expect(engine.getUpcomingCues(PLAN)).toEqual([]);
+
+    advanceTime(3_000);
+    engine.resume();
+    const after = engine.getUpcomingCues(PLAN).find((c) => c.tone === 'intervalEnd')!;
+    expect(after.id).toBe(before.id);
+    expect(after.atMs).toBe(before.atMs + 3_000);
+  });
+
+  it('never reuses cue ids between workout runs', () => {
+    engine.startWorkout(makeSequence());
+    const first = engine.getUpcomingCues(PLAN).map((c) => c.id);
+    engine.stop();
+    engine.startWorkout(makeSequence());
+    const second = engine.getUpcomingCues(PLAN).map((c) => c.id);
+
+    expect(first.filter((id) => second.includes(id))).toEqual([]);
+  });
+
+  it('still gives the flourish after the workout completed during a long gap', () => {
+    engine.startWorkout(makeSequence());
+    advanceTime(3_600_000);
+    expect(engine.tick()!.status).toBe('completed');
+
+    expect(engine.getUpcomingCues(PLAN).map((c) => c.tone)).toEqual(['workoutComplete']);
+  });
+});
+
+describe('TimerEngine.getUpcomingCues at a boundary', () => {
+  const PLAN = { horizonMs: 600_000, beeps: true, halfway: false };
+
+  it('keeps the same end beep in the plan after the engine has advanced', () => {
+    engine.startWorkout(makeSequence());
+    const planned = engine.getUpcomingCues(PLAN).find((c) => c.tone === 'intervalEnd')!;
+
+    advanceTime(10_020);
+    engine.tick();
+
+    expect(engine.getUpcomingCues(PLAN)).toContainEqual(planned);
+  });
+
+  it('drops that end beep once it is stale', () => {
+    engine.startWorkout(makeSequence());
+    advanceTime(10_020);
+    engine.tick();
+    advanceTime(600);
+
+    expect(engine.getUpcomingCues(PLAN).map((c) => c.tone)).not.toContain('intervalEnd');
   });
 });

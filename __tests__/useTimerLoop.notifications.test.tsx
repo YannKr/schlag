@@ -53,12 +53,10 @@ jest.mock('@/lib/audio/audioEngine', () => ({
     return {
       initialize: jest.fn().mockResolvedValue(undefined),
       unlockWebAudio: jest.fn(),
-      playIntervalStart: jest.fn(),
-      playCountdown: jest.fn(),
-      playIntervalEnd: jest.fn(),
-      playWorkoutComplete: jest.fn(),
+      syncCues: jest.fn(() => true),
       playPauseClick: jest.fn(),
-      playHalfway: jest.fn(),
+      speakCountdown: jest.fn(),
+      speakHalfway: jest.fn(),
       speakNextInterval: jest.fn(),
       stopSpeech: jest.fn(),
       setMuted: jest.fn((value: boolean) => {

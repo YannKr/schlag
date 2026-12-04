@@ -158,7 +158,7 @@ export interface BoundaryEvent {
 export const MAX_BOUNDARY_EVENTS = 60;
 
 /** Position within the unrolled workout timeline. */
-interface TimelinePosition {
+export interface TimelinePosition {
   intervalIndex: number;
   round: number;
   isRestBetweenSets: boolean;
@@ -169,7 +169,7 @@ interface TimelinePosition {
  * advance semantics (rest-between-sets insertion, round looping,
  * finish-after-round). Returns null when `pos` is the final interval.
  */
-function nextPosition(
+export function nextPosition(
   sequence: Sequence,
   pos: TimelinePosition,
   finishAfterRound: boolean,

@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.3.4.0] - 2026-12-04
+
+### Changed
+- **One plan decides every beep.** A new cue plan (`lib/timer/cuePlan.ts`) gives each tone of a workout an absolute time, with one tone for each moment. It replaces three separate filters in the timer loop that removed beeps after the timer had made them. A countdown beep that would land on the start of its own interval (an interval of 3 seconds or less) is now left out.
+- **Web: beeps are scheduled on the audio clock.** The app schedules the tones of the next five minutes ahead of time and keeps them in step with pause, resume, skip and stop. In the test build each beep starts within 10 ms of its planned time. Before, a beep started on the animation frame that noticed it was due.
+- **Web: beeps play in a background tab.** A background tab gets no animation frames, so the old loop stopped there and the workout went silent. The scheduled tones do not need animation frames, and a one-second timer keeps the plan moving. Tested with animation frames turned off, not in a real background tab.
+- **Web: all tones go through one output bus with a limiter.** Tones that overlap (for example two quick skips) can no longer clip. One beep now peaks about 3 dB under full scale, so beeps are slightly quieter than before at the same volume setting.
+- **Web: Mute silences a tone that is already playing.** Before, the tone finished first.
+
+### Fixed
+- **Firefox: the first beep of a workout plays.** The audio context was still starting when the first beep was due, and the beep was dropped. The plan now waits for the context and then plays the beep.
+- Skipping out of the last interval no longer leaves a completion flourish to play at the time the interval would have ended.
+
+### Added
+- End-to-end tests of the real audio output (`e2e/audio.spec.ts`, Chromium). They record what the app sends to the Web Audio destination during a workout and fail when a cue is missing, doubled, late by more than 10 ms or over full scale, when words are spoken with the voice countdown off, or when the cues need animation frames.
+
+### Removed
+- `AudioEngine.playIntervalStart`, `playCountdown`, `playIntervalEnd`, `playWorkoutComplete` and `playHalfway`. `AudioEngine.syncCues` plays the plan instead. The custom end-of-interval audio path that only `playIntervalEnd` could reach, and that nothing called, went with them.
+
 ## [0.3.3.4] - 2026-12-04
 
 ### Fixed

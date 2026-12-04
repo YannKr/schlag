@@ -41,8 +41,27 @@ import {
 
 const NATIVE_TICK_INTERVAL_MS = 100;
 
-/** How long after the end double-beep (210ms) a start beep is dropped. */
-const END_BEEP_GUARD_MS = 250;
+/**
+ * How far ahead tones are planned (ms). Web schedules them on the audio
+ * clock, so they still play when the tab is in the background and the loop
+ * runs rarely or not at all. Native plays each tone on the tick it comes
+ * due and only needs to see the next tick.
+ */
+const WEB_CUE_HORIZON_MS = 5 * 60 * 1000;
+const NATIVE_CUE_HORIZON_MS = 1000;
+
+/** Web: the tone plan is extended at least this often (ms). */
+const WEB_CUE_RESYNC_MS = 1000;
+
+/** Web: shortest time between two syncs of the tone plan (ms). */
+const WEB_CUE_RETRY_MS = 50;
+
+/**
+ * Web: tick interval of the timer that runs beside requestAnimationFrame
+ * (ms). A background tab gets no animation frames; this keeps the engine
+ * and the tone plan moving there.
+ */
+const WEB_BACKGROUND_TICK_MS = 1000;
 
 // ---------------------------------------------------------------------------
 // Hook return type
@@ -108,11 +127,10 @@ export function useTimerLoop(): UseTimerLoopReturn {
   // announce it a second time.
   const announcedByEndRef = useRef<string | null>(null);
 
-  // When the end double-beep was last played. The start beep of the next
-  // interval is the same pitch at full scale; played over the double-beep
-  // the two sum past full scale and clip. Held across ticks because the end
-  // cue can pre-fire one tick before the start cue.
-  const endBeepAtRef = useRef(0);
+  // Web: the engine state the tone plan was last made for, and when. The
+  // plan only changes when the state does, so it is not rebuilt each frame.
+  const cueSyncRef = useRef({ key: '', at: 0 });
+  const backgroundTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
   // -----------------------------------------------------------------------
   // State — drives UI re-renders.
@@ -126,10 +144,57 @@ export function useTimerLoop(): UseTimerLoopReturn {
   const globalBeepsEnabled = useSettingsStore((s) => s.settings.beepsEnabled);
 
   // -----------------------------------------------------------------------
-  // Audio cue dispatcher
+  // Tones — played from the engine's plan
   // -----------------------------------------------------------------------
 
-  const dispatchAudioCues = useCallback(
+  const syncTones = useCallback(() => {
+    const engine = engineRef.current;
+    const audio = audioRef.current;
+    const sequence = sequenceRef.current;
+    const isWeb = Platform.OS === 'web';
+
+    // The "Interval beeps" toggle in Settings is the master switch over
+    // the per-sequence setting.
+    const beeps = globalBeepsEnabled && !!sequence?.audio_config.use_builtin_beeps;
+    const halfway = !!sequence?.audio_config.halfway_alert;
+
+    if (isWeb) {
+      const state = engine.getState();
+      const key = state
+        ? [
+            state.status,
+            state.currentRound,
+            state.currentIntervalIndex,
+            state.isRestBetweenSets,
+            state.absoluteStartTime,
+            state.pausedElapsed,
+            state.finishAfterRound,
+            beeps,
+            halfway,
+            audio.isMuted(),
+          ].join('|')
+        : '';
+      const last = cueSyncRef.current;
+      const wait = key === last.key ? WEB_CUE_RESYNC_MS : WEB_CUE_RETRY_MS;
+      if (Date.now() - last.at < wait) return;
+
+      const done = audio.syncCues(
+        engine.getUpcomingCues({ horizonMs: WEB_CUE_HORIZON_MS, beeps, halfway }),
+      );
+      // Not done: the audio context is not running yet (it is starting, or
+      // the browser waits for a tap). An empty key makes the next try soon.
+      cueSyncRef.current = { key: done ? key : '', at: Date.now() };
+      return;
+    }
+
+    audio.syncCues(engine.getUpcomingCues({ horizonMs: NATIVE_CUE_HORIZON_MS, beeps, halfway }));
+  }, [globalBeepsEnabled]);
+
+  // -----------------------------------------------------------------------
+  // Voice — spoken as the engine reports each moment
+  // -----------------------------------------------------------------------
+
+  const speakCues = useCallback(
     (cues: ToneName[], sequence: Sequence | null) => {
       if (!sequence) return;
 
@@ -137,56 +202,30 @@ export function useTimerLoop(): UseTimerLoopReturn {
       // Voice is only enabled if BOTH the global setting AND the per-sequence
       // setting are true. The global toggle in Settings is the master switch.
       const voiceEnabled = globalVoiceEnabled && sequence.audio_config.use_voice_countdown;
-      // Same rule for beeps: the "Interval beeps" toggle in Settings is the
-      // master switch over the per-sequence setting.
-      const beepsEnabled = globalBeepsEnabled && sequence.audio_config.use_builtin_beeps;
 
       for (const cue of cues) {
         switch (cue) {
-          case 'intervalStart':
-            if (beepsEnabled) audio.playIntervalStart();
-            break;
-
           case 'countdown3':
-            if (beepsEnabled || voiceEnabled) {
-              audio.playCountdown(3, voiceEnabled);
-            }
+            audio.speakCountdown(3, voiceEnabled);
             break;
 
           case 'countdown2':
-            if (beepsEnabled || voiceEnabled) {
-              audio.playCountdown(2, voiceEnabled);
-            }
+            audio.speakCountdown(2, voiceEnabled);
             break;
 
           case 'countdown1':
-            if (beepsEnabled || voiceEnabled) {
-              audio.playCountdown(1, voiceEnabled);
-            }
-            break;
-
-          case 'intervalEnd':
-            if (beepsEnabled) audio.playIntervalEnd();
-            break;
-
-          case 'workoutComplete':
-            // Cannot be disabled per PRD.
-            audio.playWorkoutComplete();
-            break;
-
-          case 'pauseClick':
-            audio.playPauseClick();
+            audio.speakCountdown(1, voiceEnabled);
             break;
 
           case 'halfway':
             if (sequence.audio_config.halfway_alert) {
-              audio.playHalfway(voiceEnabled);
+              audio.speakHalfway(voiceEnabled);
             }
             break;
         }
       }
     },
-    [globalVoiceEnabled, globalBeepsEnabled],
+    [globalVoiceEnabled],
   );
 
   // -----------------------------------------------------------------------
@@ -203,32 +242,16 @@ export function useTimerLoop(): UseTimerLoopReturn {
       return;
     }
 
-    // Check for audio cues to fire. 'completed' is included because the
-    // completion flourish is emitted by the same tick that ends the workout.
+    // Moments the voice speaks at. The tones are not played from these; see
+    // syncTones below.
     if (data.status === 'running' || data.status === 'completed') {
       const cues = engine.getAudioCuesToFire(data.remainingMs);
       // Describes the interval that ended, which the engine may already have
-      // advanced past — data.isRestBetweenSets refers to the new one.
+      // advanced past.
       const endContext = engine.consumeEndCueContext();
 
       if (cues.length > 0) {
-        // When a rest period ends, suppress the intervalEnd double-beep (the
-        // voice announcement still fires below). This prevents a burst of
-        // beeps at the rest-to-work transition.
-        let toPlay = endContext?.endedDuringRest
-          ? cues.filter((c) => c !== 'intervalEnd')
-          : cues;
-        // The end double-beep already marks the boundary: drop the start
-        // beep that would play over it.
-        if (toPlay.includes('intervalEnd')) {
-          endBeepAtRef.current = Date.now();
-        }
-        if (Date.now() - endBeepAtRef.current < END_BEEP_GUARD_MS) {
-          toPlay = toPlay.filter((c) => c !== 'intervalStart');
-        }
-        if (toPlay.length > 0) {
-          dispatchAudioCues(toPlay, sequenceRef.current);
-        }
+        speakCues(cues, sequenceRef.current);
       }
 
       // Speak next interval name when the interval-end cue fires.
@@ -265,6 +288,10 @@ export function useTimerLoop(): UseTimerLoopReturn {
       }
     }
 
+    // Tones. Also runs while paused, where the plan is empty and tones
+    // that were scheduled ahead are cancelled.
+    syncTones();
+
     // Update state for UI.
     setTickData(data);
     setIsActive(data.status === 'running' || data.status === 'paused');
@@ -275,7 +302,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
       clearTimerSession();
       cancelScheduledNotifications();
     }
-  }, [dispatchAudioCues]);
+  }, [speakCues, syncTones]);
 
   // -----------------------------------------------------------------------
   // Loop management
@@ -293,6 +320,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
         loopIdRef.current = requestAnimationFrame(rafLoop);
       };
       loopIdRef.current = requestAnimationFrame(rafLoop);
+      backgroundTickRef.current = setInterval(performTick, WEB_BACKGROUND_TICK_MS);
     } else {
       // setInterval at 100ms for native — absolute time prevents drift.
       loopIdRef.current = setInterval(performTick, NATIVE_TICK_INTERVAL_MS);
@@ -301,6 +329,11 @@ export function useTimerLoop(): UseTimerLoopReturn {
 
   const stopLoop = useCallback(() => {
     isRunningRef.current = false;
+
+    if (backgroundTickRef.current !== null) {
+      clearInterval(backgroundTickRef.current);
+      backgroundTickRef.current = null;
+    }
 
     if (loopIdRef.current !== null) {
       if (Platform.OS === 'web') {
@@ -430,6 +463,8 @@ export function useTimerLoop(): UseTimerLoopReturn {
     stopLoop();
     engineRef.current.stop();
     audioRef.current.stopSpeech();
+    // Cancel the tones that were scheduled ahead.
+    audioRef.current.syncCues([]);
     clearTimerSession();
     cancelScheduledNotifications();
     sequenceRef.current = null;

@@ -34,6 +34,7 @@ import {
   flattenSequenceToTimeline,
   formatTime,
 } from './timerCalculations';
+import { computeUpcomingCues, cueId, type PlannedCue } from './cuePlan';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -57,16 +58,16 @@ const COUNTDOWN_WINDOW_MS = 500;
 
 /**
  * What the caller needs to know about the interval boundary that just fired
- * an end cue. Both values describe the interval that ENDED, which the engine
- * may already have advanced past by the time the caller reads them.
+ * an end cue. It describes the interval that ENDED, which the engine may
+ * already have advanced past by the time the caller reads it.
  */
 export interface EndCueContext {
   /** Name of the interval that starts next, or null at the end of a workout. */
   nextIntervalName: string | null;
-
-  /** True when the interval that ended was an auto-inserted rest period. */
-  endedDuringRest: boolean;
 }
+
+/** Counts workout runs, so cue ids are never reused between runs. */
+let runCounter = 0;
 
 /**
  * Build a rest interval for between-sets periods.
@@ -99,6 +100,15 @@ export class TimerEngine {
    *  the caller reads the right values however late it looks. */
   private pendingEndContext: EndCueContext | null = null;
 
+  /** Prefix for the ids of planned cues; changes with every run. */
+  private cueIdPrefix = '';
+
+  /** Whether the current interval plays a start beep. See CuePlanOptions. */
+  private startCueForCurrent = false;
+
+  /** End double-beep of the interval just left by auto-advance, if any. */
+  private justEndedCue: PlannedCue | null = null;
+
   // -----------------------------------------------------------------------
   // Lifecycle
   // -----------------------------------------------------------------------
@@ -117,6 +127,9 @@ export class TimerEngine {
     this.firedCues.clear();
     this.pendingCues = [];
     this.pendingEndContext = null;
+    this.cueIdPrefix = `w${++runCounter}-`;
+    this.startCueForCurrent = true;
+    this.justEndedCue = null;
 
     this.state = {
       status: 'running',
@@ -172,6 +185,10 @@ export class TimerEngine {
     const wasPaused = this.state.status === 'paused';
 
     this.advanceToNext();
+    // No end beep sounded, so the interval the user skipped to gets its
+    // start beep.
+    this.startCueForCurrent = true;
+    this.justEndedCue = null;
 
     // advanceToNext() always sets 'running'. Skipping while paused used to
     // resume the workout with no sign of it: the screen still read Paused
@@ -286,6 +303,24 @@ export class TimerEngine {
       // and lands on the correct one at the correct remaining time.
       const intervalEndTime =
         this.state.absoluteStartTime + durationMs + this.state.pausedElapsed;
+      // A rest ends without a beep, so the interval after it plays its
+      // start beep. After a work interval the end double-beep stands in.
+      this.startCueForCurrent = this.state.isRestBetweenSets;
+      this.justEndedCue = this.state.isRestBetweenSets
+        ? null
+        : {
+            id: cueId(
+              this.cueIdPrefix,
+              {
+                intervalIndex: this.state.currentIntervalIndex,
+                round: this.state.currentRound,
+                isRestBetweenSets: false,
+              },
+              'end',
+            ),
+            atMs: intervalEndTime,
+            tone: 'intervalEnd',
+          };
       this.advanceToNext(intervalEndTime);
 
       // Recalculate for the new interval.
@@ -455,10 +490,33 @@ export class TimerEngine {
 
     this.pendingEndContext = {
       nextIntervalName: this.getNextInterval()?.name ?? null,
-      endedDuringRest: isRestBetweenSets,
     };
 
     out.push(this.isLastInterval() ? 'workoutComplete' : 'intervalEnd');
+  }
+
+  // -----------------------------------------------------------------------
+  // Tone plan
+  // -----------------------------------------------------------------------
+
+  /**
+   * The tones from now to `horizonMs` ahead, each with its absolute time.
+   * This is what the audio layer plays. getAudioCuesToFire() reports the
+   * same moments as they pass, for the voice announcements.
+   */
+  getUpcomingCues(options: {
+    horizonMs: number;
+    beeps: boolean;
+    halfway: boolean;
+  }): PlannedCue[] {
+    if (!this.state || !this.sequence) return [];
+    return computeUpcomingCues(this.sequence, this.state, {
+      ...options,
+      now: Date.now(),
+      startCueForCurrent: this.startCueForCurrent,
+      justEnded: this.justEndedCue,
+      idPrefix: this.cueIdPrefix,
+    });
   }
 
   // -----------------------------------------------------------------------
@@ -523,6 +581,9 @@ export class TimerEngine {
     this.firedCues.clear();
     this.pendingCues = [];
     this.pendingEndContext = null;
+    this.cueIdPrefix = `w${++runCounter}-`;
+    this.startCueForCurrent = false;
+    this.justEndedCue = null;
 
     // If the session was running when saved, we need to account for the
     // time between save and restore. The absolute-time approach handles

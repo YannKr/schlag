@@ -6,15 +6,21 @@
  * selects the correct ToneGenerator implementation (native via expo-audio
  * or web via Web Audio API) based on the current platform.
  *
+ * Tones come from the cue plan (lib/timer/cuePlan.ts), which gives each
+ * tone an absolute time. On web the plan is scheduled on the audio clock
+ * ahead of time. On native, where a player cannot be scheduled, each tone
+ * is played by the tick on which it comes due.
+ *
  * Usage:
  *   const audio = new AudioEngine();
  *   await audio.initialize();
  *   audio.unlockWebAudio();          // call from a user gesture on web
- *   audio.playIntervalStart();       // fire and forget
+ *   audio.syncCues(engine.getUpcomingCues(...));   // every tick
  */
 
 import { Platform } from 'react-native';
 import type { ToneName } from '@/types';
+import type { PlannedCue } from '@/lib/timer/cuePlan';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { ToneGenerator } from './toneGenerator';
 import { ToneGeneratorWeb } from './toneGenerator.web';
@@ -30,6 +36,12 @@ interface IToneGenerator {
   cleanup(): Promise<void>;
 }
 
+/** Pre-fire buffer for native tones (ms): players start with some latency. */
+const NATIVE_PRE_FIRE_MS = 50;
+
+/** Ids of played cues kept on native, so that no cue plays twice. */
+const MAX_PLAYED_IDS = 200;
+
 // ---------------------------------------------------------------------------
 // AudioEngine
 // ---------------------------------------------------------------------------
@@ -39,6 +51,9 @@ export class AudioEngine {
   private speechEngine: SpeechEngine;
   private initialized = false;
   private muted = false;
+
+  /** Native only: ids of the planned cues that have been played. */
+  private playedCueIds: Set<string> = new Set();
 
   constructor() {
     // Select the platform-appropriate tone generator.
@@ -131,6 +146,10 @@ export class AudioEngine {
     if (muted) {
       this.speechEngine.stop();
     }
+    // Web: also silences tones that are sounding or already scheduled.
+    if (this.toneGenerator instanceof ToneGeneratorWeb) {
+      this.toneGenerator.setVolume(muted ? 0 : this.getBeepVolume());
+    }
   }
 
   /**
@@ -141,72 +160,40 @@ export class AudioEngine {
   }
 
   // -----------------------------------------------------------------------
-  // Tone playback (fire-and-forget)
+  // Tone playback
   // -----------------------------------------------------------------------
 
   /**
-   * Play the interval-start beep (440Hz, 80ms).
-   */
-  playIntervalStart(): void {
-    if (this.muted) return;
-    this.toneGenerator
-      .playTone('intervalStart', this.getBeepVolume())
-      .catch(this.logError('intervalStart'));
-  }
-
-  /**
-   * Play a countdown beep and optionally speak the number via TTS.
+   * Play the planned tones. Call on every tick with the current plan, and
+   * once more after a pause, skip or stop so that tones which left the plan
+   * are cancelled.
    *
-   * @param secondsRemaining  3, 2, or 1.
-   * @param voiceEnabled      Whether TTS voice countdown is active.
+   * @returns False when the web audio context is not running yet; nothing
+   *          was scheduled, so call again soon. Always true on native.
    */
-  playCountdown(secondsRemaining: 3 | 2 | 1, voiceEnabled: boolean): void {
-    if (this.muted) return;
-    const toneMap: Record<number, ToneName> = {
-      3: 'countdown3',
-      2: 'countdown2',
-      1: 'countdown1',
-    };
+  syncCues(cues: PlannedCue[]): boolean {
+    const now = Date.now();
+    const volume = this.muted ? 0 : this.getBeepVolume();
 
-    this.toneGenerator
-      .playTone(toneMap[secondsRemaining], this.getBeepVolume())
-      .catch(this.logError(toneMap[secondsRemaining]));
-
-    if (voiceEnabled) {
-      this.speechEngine.speakCountdown(secondsRemaining);
+    if (this.toneGenerator instanceof ToneGeneratorWeb) {
+      return this.toneGenerator.syncSchedule(cues, now, volume);
     }
-  }
 
-  /**
-   * Play the interval-end tone (double beep), or a custom audio file
-   * if one is configured.
-   *
-   * Note: Custom audio URI playback is handled separately since it
-   * requires loading a user-provided file.  In v1, the custom end tone
-   * replaces the built-in double-beep globally.
-   *
-   * @param customUri  URI to a custom end-of-interval audio file, or null.
-   */
-  playIntervalEnd(customUri?: string | null): void {
-    if (this.muted) return;
-    if (customUri) {
-      this.playCustomAudio(customUri);
-    } else {
-      this.toneGenerator
-        .playTone('intervalEnd', this.getBeepVolume())
-        .catch(this.logError('intervalEnd'));
+    for (const cue of cues) {
+      if (cue.atMs > now + NATIVE_PRE_FIRE_MS || this.playedCueIds.has(cue.id)) continue;
+      this.playedCueIds.add(cue.id);
+      if (!this.muted) {
+        this.toneGenerator.playTone(cue.tone, volume).catch(this.logError(cue.tone));
+      }
     }
-  }
 
-  /**
-   * Play the workout-complete flourish (ascending 440/554/659Hz).
-   * This tone cannot be disabled per PRD requirements.
-   */
-  playWorkoutComplete(): void {
-    if (this.muted) return;
-    this.toneGenerator
-      .playTone('workoutComplete', this.getBeepVolume())
-      .catch(this.logError('workoutComplete'));
+    // A Set keeps insertion order, so the first ids are the oldest.
+    if (this.playedCueIds.size > MAX_PLAYED_IDS) {
+      const ids = Array.from(this.playedCueIds);
+      this.playedCueIds = new Set(ids.slice(ids.length - MAX_PLAYED_IDS / 2));
+    }
+
+    return true;
   }
 
   /**
@@ -219,14 +206,28 @@ export class AudioEngine {
       .catch(this.logError('pauseClick'));
   }
 
+  // -----------------------------------------------------------------------
+  // Voice
+  // -----------------------------------------------------------------------
+
   /**
-   * v2: Play the halfway alert (330Hz, 60ms) and optionally speak "Halfway".
+   * Speak a countdown number via TTS if voice is enabled.
+   *
+   * @param secondsRemaining  3, 2, or 1.
+   * @param voiceEnabled      Whether TTS voice countdown is active.
    */
-  playHalfway(voiceEnabled: boolean): void {
+  speakCountdown(secondsRemaining: 3 | 2 | 1, voiceEnabled: boolean): void {
     if (this.muted) return;
-    this.toneGenerator
-      .playTone('halfway', this.getBeepVolume())
-      .catch(this.logError('halfway'));
+    if (voiceEnabled) {
+      this.speechEngine.speakCountdown(secondsRemaining);
+    }
+  }
+
+  /**
+   * Speak "Halfway" via TTS if voice is enabled.
+   */
+  speakHalfway(voiceEnabled: boolean): void {
+    if (this.muted) return;
     if (voiceEnabled) {
       this.speechEngine.speakHalfway();
     }
@@ -255,38 +256,6 @@ export class AudioEngine {
   // -----------------------------------------------------------------------
   // Private
   // -----------------------------------------------------------------------
-
-  /**
-   * Play a custom audio file from a URI.
-   * Uses expo-audio for native and falls back to HTMLAudioElement on web.
-   */
-  private async playCustomAudio(uri: string): Promise<void> {
-    try {
-      if (Platform.OS === 'web') {
-        const audio = new Audio(uri);
-        await audio.play();
-      } else {
-        // Dynamic import to avoid bundling expo-audio's player in web builds.
-        const { createAudioPlayer } = await import('expo-audio');
-        const player = createAudioPlayer({ uri });
-        // Release after playback completes to free the native player.
-        const subscription = player.addListener('playbackStatusUpdate', (status) => {
-          if (status.didJustFinish) {
-            subscription.remove();
-            player.remove();
-            player.release();
-          }
-        });
-        player.play();
-      }
-    } catch (error) {
-      console.warn('[AudioEngine] Error playing custom audio:', error);
-      // Fall back to the built-in interval end tone.
-      this.toneGenerator
-        .playTone('intervalEnd', this.getBeepVolume())
-        .catch(this.logError('intervalEnd'));
-    }
-  }
 
   /**
    * Create a catch handler that logs errors without crashing.

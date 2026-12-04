@@ -37,6 +37,8 @@ const mockWebInit = jest.fn<Promise<void>, []>();
 const mockWebPlay = jest.fn<Promise<void>, [string, number?]>();
 const mockWebCleanup = jest.fn<Promise<void>, []>();
 const mockWebUnlock = jest.fn<void, []>();
+const mockWebSync = jest.fn<boolean, [unknown[], number, number]>();
+const mockWebSetVolume = jest.fn<void, [number]>();
 
 jest.mock('@/lib/audio/toneGenerator.web', () => {
   // Real class so AudioEngine's `instanceof ToneGeneratorWeb` check works.
@@ -45,6 +47,8 @@ jest.mock('@/lib/audio/toneGenerator.web', () => {
     playTone = mockWebPlay;
     cleanup = mockWebCleanup;
     unlockAudioContext = mockWebUnlock;
+    syncSchedule = mockWebSync;
+    setVolume = mockWebSetVolume;
   }
   return { ToneGeneratorWeb: FakeToneGeneratorWeb };
 });
@@ -105,11 +109,24 @@ beforeEach(() => {
   mockWebInit.mockResolvedValue(undefined);
   mockWebPlay.mockResolvedValue(undefined);
   mockWebCleanup.mockResolvedValue(undefined);
+  mockWebSync.mockReturnValue(true);
+  jest.spyOn(Date, 'now').mockReturnValue(NOW);
 });
 
+afterEach(() => {
+  jest.restoreAllMocks();
+});
+
+/** The mocked current time. */
+const NOW = 1_000_000;
+
+/** A planned cue `offsetMs` from now. */
+function cue(id: string, offsetMs: number, tone = 'intervalStart') {
+  return { id, atMs: NOW + offsetMs, tone } as import('@/lib/timer/cuePlan').PlannedCue;
+}
+
 // Flush a pending microtask so fire-and-forget `.catch` chains run before
-// the test body returns. Two ticks covers `await await` patterns used in
-// playCustomAudio's web path.
+// the test body returns.
 async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
   await Promise.resolve();
@@ -209,125 +226,115 @@ describe('AudioEngine.unlockWebAudio', () => {
   });
 });
 
-describe('AudioEngine beep volume', () => {
-  it('passes the stored beep volume to the tone generator', () => {
-    mockBeepVolume = 0.3;
+describe('AudioEngine.syncCues on native', () => {
+  it('plays a cue that is due', () => {
     const engine = new AudioEngine();
-    engine.playIntervalStart();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 0.3);
+    engine.syncCues([cue('a', 0)]);
+    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 1);
   });
 
-  it('re-reads the volume on every cue so the slider takes effect at once', () => {
+  it('pre-fires a cue up to 50 ms ahead, and no earlier', () => {
     const engine = new AudioEngine();
-    engine.playIntervalStart();
-    mockBeepVolume = 0.1;
-    engine.playIntervalStart();
-    expect(mockTonePlay).toHaveBeenNthCalledWith(1, 'intervalStart', 1);
-    expect(mockTonePlay).toHaveBeenNthCalledWith(2, 'intervalStart', 0.1);
+    engine.syncCues([cue('a', 50, 'countdown3'), cue('b', 51, 'countdown2')]);
+    expect(mockTonePlay).toHaveBeenCalledTimes(1);
+    expect(mockTonePlay).toHaveBeenCalledWith('countdown3', 1);
+  });
+
+  it('plays each cue once however often the plan repeats it', () => {
+    const engine = new AudioEngine();
+    engine.syncCues([cue('a', 0)]);
+    engine.syncCues([cue('a', 0)]);
+    engine.syncCues([]);
+    engine.syncCues([cue('a', 0)]);
+    expect(mockTonePlay).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replay a played cue whose time moved (pause and resume)', () => {
+    const engine = new AudioEngine();
+    engine.syncCues([cue('a', 0)]);
+    engine.syncCues([cue('a', -200)]);
+    expect(mockTonePlay).toHaveBeenCalledTimes(1);
+  });
+
+  it('still remembers recent cues after many have played', () => {
+    const engine = new AudioEngine();
+    for (let i = 0; i < 300; i++) engine.syncCues([cue(`c${i}`, 0)]);
+    mockTonePlay.mockClear();
+    engine.syncCues([cue('c299', 0)]);
+    expect(mockTonePlay).not.toHaveBeenCalled();
+  });
+
+  it('passes the stored beep volume, read fresh on every call', () => {
+    mockBeepVolume = 0.3;
+    const engine = new AudioEngine();
+    engine.syncCues([cue('a', 0)]);
+    expect(mockTonePlay).toHaveBeenLastCalledWith('intervalStart', 0.3);
+
+    mockBeepVolume = 0.8;
+    engine.syncCues([cue('b', 0, 'workoutComplete')]);
+    expect(mockTonePlay).toHaveBeenLastCalledWith('workoutComplete', 0.8);
   });
 
   it('clamps a volume outside 0..1', () => {
-    mockBeepVolume = 4;
-    new AudioEngine().playIntervalStart();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 1);
+    const engine = new AudioEngine();
+    mockBeepVolume = 7;
+    engine.syncCues([cue('a', 0)]);
+    expect(mockTonePlay).toHaveBeenLastCalledWith('intervalStart', 1);
 
-    mockTonePlay.mockClear();
     mockBeepVolume = -2;
-    new AudioEngine().playIntervalStart();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 0);
+    engine.syncCues([cue('b', 0)]);
+    expect(mockTonePlay).toHaveBeenLastCalledWith('intervalStart', 0);
   });
 
   it('falls back to full scale when the stored volume is not a number', () => {
-    mockBeepVolume = 'loud';
-    new AudioEngine().playIntervalStart();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 1);
-
-    mockTonePlay.mockClear();
-    mockBeepVolume = undefined;
-    new AudioEngine().playIntervalStart();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 1);
-  });
-
-  it('applies the volume to the completion flourish too', () => {
-    mockBeepVolume = 0.5;
-    new AudioEngine().playWorkoutComplete();
-    expect(mockTonePlay).toHaveBeenCalledWith('workoutComplete', 0.5);
-  });
-});
-
-describe('AudioEngine.playIntervalStart', () => {
-  it('plays the intervalStart tone', () => {
     const engine = new AudioEngine();
-    engine.playIntervalStart();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 1);
+    mockBeepVolume = undefined;
+    engine.syncCues([cue('a', 0)]);
+    expect(mockTonePlay).toHaveBeenLastCalledWith('intervalStart', 1);
+
+    mockBeepVolume = Number.NaN;
+    engine.syncCues([cue('b', 0)]);
+    expect(mockTonePlay).toHaveBeenLastCalledWith('intervalStart', 1);
   });
 
   it('swallows tone playback errors', async () => {
     mockTonePlay.mockRejectedValueOnce(new Error('boom'));
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const engine = new AudioEngine();
-    expect(() => engine.playIntervalStart()).not.toThrow();
+    expect(() => engine.syncCues([cue('a', 0)])).not.toThrow();
     await flushMicrotasks();
+    expect(warn).toHaveBeenCalled();
+  });
+
+  it('reports the plan as handled', () => {
+    expect(new AudioEngine().syncCues([cue('a', 5000)])).toBe(true);
   });
 });
 
-describe('AudioEngine.playCountdown', () => {
-  it.each([
-    [3, 'countdown3'],
-    [2, 'countdown2'],
-    [1, 'countdown1'],
-  ] as const)('maps secondsRemaining %i to tone %s', (n, toneName) => {
-    const engine = new AudioEngine();
-    engine.playCountdown(n, false);
-    expect(mockTonePlay).toHaveBeenCalledWith(toneName, 1);
-  });
-
-  it('skips voice when voiceEnabled is false', () => {
-    const engine = new AudioEngine();
-    engine.playCountdown(3, false);
-    expect(mockSpeakCountdown).not.toHaveBeenCalled();
-  });
-
-  it('speaks the countdown number when voiceEnabled is true', () => {
-    const engine = new AudioEngine();
-    engine.playCountdown(2, true);
-    expect(mockSpeakCountdown).toHaveBeenCalledWith(2);
-  });
-});
-
-describe('AudioEngine.playIntervalEnd', () => {
-  it('plays the built-in intervalEnd tone when no custom URI is provided', () => {
-    const engine = new AudioEngine();
-    engine.playIntervalEnd();
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalEnd', 1);
-  });
-
-  it('plays the built-in intervalEnd tone when customUri is null', () => {
-    const engine = new AudioEngine();
-    engine.playIntervalEnd(null);
-    expect(mockTonePlay).toHaveBeenCalledWith('intervalEnd', 1);
-  });
-
-  it('does not fall through to the built-in tone when a custom URI is provided', async () => {
+describe('AudioEngine.syncCues on web', () => {
+  beforeEach(() => {
     mockPlatformOS = 'web';
-    const playStub = jest.fn().mockResolvedValue(undefined);
-    (global as unknown as { Audio: unknown }).Audio = jest
-      .fn()
-      .mockImplementation(() => ({ play: playStub }));
-
-    const engine = new AudioEngine();
-    engine.playIntervalEnd('https://example.com/end.mp3');
-    await flushMicrotasks();
-
-    expect(mockTonePlay).not.toHaveBeenCalledWith('intervalEnd', 1);
-    expect(playStub).toHaveBeenCalled();
   });
-});
 
-describe('AudioEngine.playWorkoutComplete', () => {
-  it('plays the workoutComplete flourish', () => {
+  it('hands the whole plan to the web scheduler with the time and volume', () => {
+    mockBeepVolume = 0.4;
+    const plan = [cue('a', 0), cue('b', 60_000, 'intervalEnd')];
+    new AudioEngine().syncCues(plan);
+
+    expect(mockWebSync).toHaveBeenCalledWith(plan, NOW, 0.4);
+    expect(mockWebPlay).not.toHaveBeenCalled();
+  });
+
+  it('reports when the audio context is not ready', () => {
+    mockWebSync.mockReturnValue(false);
+    expect(new AudioEngine().syncCues([cue('a', 0)])).toBe(false);
+  });
+
+  it('schedules at zero volume while muted', () => {
     const engine = new AudioEngine();
-    engine.playWorkoutComplete();
-    expect(mockTonePlay).toHaveBeenCalledWith('workoutComplete', 1);
+    engine.setMuted(true);
+    engine.syncCues([cue('a', 0)]);
+    expect(mockWebSync).toHaveBeenLastCalledWith(expect.anything(), NOW, 0);
   });
 });
 
@@ -339,19 +346,33 @@ describe('AudioEngine.playPauseClick', () => {
   });
 });
 
-describe('AudioEngine.playHalfway', () => {
-  it('plays the halfway tone without voice when voiceEnabled is false', () => {
+describe('AudioEngine.speakCountdown', () => {
+  it('speaks the number when voice is enabled, and plays no tone', () => {
     const engine = new AudioEngine();
-    engine.playHalfway(false);
-    expect(mockTonePlay).toHaveBeenCalledWith('halfway', 1);
-    expect(mockSpeakHalfway).not.toHaveBeenCalled();
+    engine.speakCountdown(2, true);
+    expect(mockSpeakCountdown).toHaveBeenCalledWith(2);
+    expect(mockTonePlay).not.toHaveBeenCalled();
   });
 
-  it('plays the halfway tone and speaks "Halfway" when voiceEnabled is true', () => {
+  it('says nothing when voice is disabled', () => {
     const engine = new AudioEngine();
-    engine.playHalfway(true);
-    expect(mockTonePlay).toHaveBeenCalledWith('halfway', 1);
+    engine.speakCountdown(3, false);
+    expect(mockSpeakCountdown).not.toHaveBeenCalled();
+  });
+});
+
+describe('AudioEngine.speakHalfway', () => {
+  it('speaks "Halfway" when voice is enabled, and plays no tone', () => {
+    const engine = new AudioEngine();
+    engine.speakHalfway(true);
     expect(mockSpeakHalfway).toHaveBeenCalledTimes(1);
+    expect(mockTonePlay).not.toHaveBeenCalled();
+  });
+
+  it('says nothing when voice is disabled', () => {
+    const engine = new AudioEngine();
+    engine.speakHalfway(false);
+    expect(mockSpeakHalfway).not.toHaveBeenCalled();
   });
 });
 
@@ -397,17 +418,16 @@ describe('AudioEngine mute', () => {
     expect(mockSpeechStop).toHaveBeenCalledTimes(1);
   });
 
-  it('suppresses all tone cues while muted', () => {
+  it('plays no tone while muted, and does not play it late after unmuting', () => {
     const engine = new AudioEngine();
     engine.setMuted(true);
 
-    engine.playIntervalStart();
-    engine.playCountdown(3, true);
-    engine.playIntervalEnd();
-    engine.playWorkoutComplete();
+    engine.syncCues([cue('a', 0)]);
     engine.playPauseClick();
-    engine.playHalfway(true);
+    expect(mockTonePlay).not.toHaveBeenCalled();
 
+    engine.setMuted(false);
+    engine.syncCues([cue('a', 0)]);
     expect(mockTonePlay).not.toHaveBeenCalled();
   });
 
@@ -415,8 +435,8 @@ describe('AudioEngine mute', () => {
     const engine = new AudioEngine();
     engine.setMuted(true);
 
-    engine.playCountdown(2, true);
-    engine.playHalfway(true);
+    engine.speakCountdown(2, true);
+    engine.speakHalfway(true);
     engine.speakNextInterval('Squat', true);
 
     expect(mockSpeakCountdown).not.toHaveBeenCalled();
@@ -424,35 +444,28 @@ describe('AudioEngine mute', () => {
     expect(mockSpeakNext).not.toHaveBeenCalled();
   });
 
-  it('suppresses custom end audio while muted', async () => {
+  it('silences the web output bus at once, and restores it on unmute', () => {
     mockPlatformOS = 'web';
-    const playStub = jest.fn().mockResolvedValue(undefined);
-    (global as unknown as { Audio: unknown }).Audio = jest
-      .fn()
-      .mockImplementation(() => ({ play: playStub }));
-
+    mockBeepVolume = 0.6;
     const engine = new AudioEngine();
-    engine.setMuted(true);
-    engine.playIntervalEnd('https://example.com/end.mp3');
-    await flushMicrotasks();
 
-    expect(playStub).not.toHaveBeenCalled();
-    expect(mockWebPlay).not.toHaveBeenCalled();
+    engine.setMuted(true);
+    expect(mockWebSetVolume).toHaveBeenLastCalledWith(0);
+
+    engine.setMuted(false);
+    expect(mockWebSetVolume).toHaveBeenLastCalledWith(0.6);
   });
 
   it('restores all cues after unmuting', () => {
     const engine = new AudioEngine();
     engine.setMuted(true);
-    engine.playIntervalStart();
-    expect(mockTonePlay).not.toHaveBeenCalled();
-
     engine.setMuted(false);
-    engine.playIntervalStart();
-    engine.playCountdown(1, true);
+
+    engine.syncCues([cue('a', 0)]);
+    engine.speakCountdown(1, true);
     engine.speakNextInterval('Squat', true);
 
     expect(mockTonePlay).toHaveBeenCalledWith('intervalStart', 1);
-    expect(mockTonePlay).toHaveBeenCalledWith('countdown1', 1);
     expect(mockSpeakCountdown).toHaveBeenCalledWith(1);
     expect(mockSpeakNext).toHaveBeenCalledWith('Squat');
   });

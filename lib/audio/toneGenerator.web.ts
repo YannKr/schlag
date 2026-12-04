@@ -5,11 +5,17 @@
  * AudioContext must be "unlocked" by a user gesture (wired to the
  * "Start Workout" button) before any audio can play.
  *
+ * Every tone goes through one output bus (gain, then limiter), so tones
+ * that overlap cannot clip. Planned tones are scheduled on the audio clock
+ * ahead of time: they stay exact when the page is busy, and they still
+ * play when the tab is in the background and gets no animation frames.
+ *
  * Same public interface as the native ToneGenerator so they can be
  * swapped via Platform.OS detection.
  */
 
 import type { ToneName } from '@/types';
+import type { PlannedCue } from '@/lib/timer/cuePlan';
 
 // ---------------------------------------------------------------------------
 // Tone specifications
@@ -71,15 +77,63 @@ const TONE_SPECS: Record<ToneName, { segments: ToneSegment[]; gapMs: number }> =
 };
 
 // ---------------------------------------------------------------------------
+// Output bus
+// ---------------------------------------------------------------------------
+
+/**
+ * Gain of the output bus at full beep volume. A single full-scale tone
+ * peaks at -6 dBFS, just under the limiter threshold, so single tones pass
+ * through the limiter untouched.
+ */
+const OUTPUT_GAIN = 0.5;
+
+/** Limiter threshold (dBFS). Only tones that overlap reach it. */
+const LIMITER_THRESHOLD_DB = -5.5;
+
+/**
+ * A scheduled tone is moved when its audio-clock time is off by this (s).
+ * Larger than the step of `currentTime`, so only real drift moves a tone.
+ */
+const RESCHEDULE_DRIFT_S = 0.05;
+
+/** A tone this close to its start (ms) is never moved for drift. */
+const RESCHEDULE_MIN_LEAD_MS = 500;
+
+/** Readings of the audio clock against the wall clock that are kept. */
+const CLOCK_WINDOW = 30;
+
+/** A reading this far (s) behind the best one means a clock jumped. */
+const CLOCK_JUMP_S = 0.2;
+
+/** Finished entries are forgotten once this many are held. */
+const MAX_SCHEDULE_ENTRIES = 500;
+
+interface ScheduledTone {
+  /** Epoch ms the plan gave for this tone. */
+  atMs: number;
+
+  /** AudioContext time the tone was scheduled at. */
+  when: number;
+
+  oscillators: OscillatorNode[];
+}
+
+// ---------------------------------------------------------------------------
 // ToneGeneratorWeb
 // ---------------------------------------------------------------------------
 
 export class ToneGeneratorWeb {
   private audioContext: AudioContext | null = null;
+  private output: GainNode | null = null;
+  private volume = 1;
+  private scheduled: Map<string, ScheduledTone> = new Map();
+
+  /** Recent values of `currentTime` minus the wall clock (s). */
+  private clockOffsets: number[] = [];
   private initialized = false;
 
   /**
-   * Create the AudioContext.
+   * Create the AudioContext and the output bus.
    *
    * Note: On most browsers the context starts in a "suspended" state and
    * must be resumed via a user gesture (see `unlockAudioContext`).
@@ -101,7 +155,23 @@ export class ToneGeneratorWeb {
         return;
       }
 
-      this.audioContext = new AudioCtx();
+      const ctx: AudioContext = new AudioCtx();
+
+      const output = ctx.createGain();
+      output.gain.value = OUTPUT_GAIN * this.volume;
+
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.value = LIMITER_THRESHOLD_DB;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.001;
+      limiter.release.value = 0.05;
+
+      output.connect(limiter);
+      limiter.connect(ctx.destination);
+
+      this.audioContext = ctx;
+      this.output = output;
       this.initialized = true;
     } catch (error) {
       console.warn('[ToneGeneratorWeb] Failed to create AudioContext:', error);
@@ -130,14 +200,26 @@ export class ToneGeneratorWeb {
   }
 
   /**
-   * Play a named tone using oscillators.
-   *
-   * Each call creates fresh OscillatorNode + GainNode instances that are
-   * automatically garbage collected after playback completes.  This avoids
-   * the complexity of pooling while remaining performant for short tones.
+   * Set the volume of everything on the bus (0..1), including tones that
+   * are already scheduled or sounding.
+   */
+  setVolume(volume: number): void {
+    this.volume = volume;
+    if (this.audioContext && this.output) {
+      // A short ramp, so a change in the middle of a tone does not click.
+      this.output.gain.setTargetAtTime(
+        OUTPUT_GAIN * volume,
+        this.audioContext.currentTime,
+        0.005,
+      );
+    }
+  }
+
+  /**
+   * Play a named tone now.
    *
    * @param name   The tone to play.
-   * @param volume Optional master volume override (0..1).
+   * @param volume Optional bus volume (0..1), see `setVolume`.
    */
   async playTone(name: ToneName, volume?: number): Promise<void> {
     if (!this.audioContext || this.audioContext.state !== 'running') {
@@ -145,21 +227,119 @@ export class ToneGeneratorWeb {
       return;
     }
 
-    const spec = TONE_SPECS[name];
-    if (!spec) {
+    if (!TONE_SPECS[name]) {
       console.warn(`[ToneGeneratorWeb] Unknown tone "${name}".`);
       return;
     }
 
-    const ctx = this.audioContext;
-    const now = ctx.currentTime;
-    const masterVolume = volume ?? 1.0;
+    if (volume !== undefined) this.setVolume(volume);
+    this.scheduleTone(name, this.audioContext.currentTime);
+  }
 
+  /**
+   * Make the scheduled tones match the plan.
+   *
+   * New cues are scheduled on the audio clock at their planned time. A cue
+   * whose time changed (pause, resume) is moved. A cue that left the plan
+   * before it started (pause, skip, stop) is cancelled. A cue that has
+   * started is never touched again, so no cue can play twice.
+   *
+   * @param cues   The plan, see `computeUpcomingCues`.
+   * @param nowMs  The time the plan was made for, epoch ms.
+   * @param volume Bus volume (0..1), see `setVolume`.
+   * @returns False when the context is not running yet. Nothing was
+   *          scheduled; call again soon.
+   */
+  syncSchedule(cues: PlannedCue[], nowMs: number, volume: number): boolean {
+    const ctx = this.audioContext;
+    if (!ctx || ctx.state !== 'running') return false;
+
+    this.setVolume(volume);
+
+    const contextNow = this.contextTimeAt(ctx, nowMs);
+    const planned = new Set<string>();
+
+    for (const cue of cues) {
+      planned.add(cue.id);
+
+      const when = contextNow + Math.max(0, cue.atMs - nowMs) / 1000;
+
+      const existing = this.scheduled.get(cue.id);
+      if (existing) {
+        if (existing.atMs <= nowMs) continue; // started
+        if (
+          existing.atMs === cue.atMs &&
+          (cue.atMs - nowMs < RESCHEDULE_MIN_LEAD_MS ||
+            Math.abs(existing.when - when) <= RESCHEDULE_DRIFT_S)
+        ) {
+          continue; // already in the right place
+        }
+        this.cancel(existing);
+      }
+
+      // A cue slightly in the past plays at once: a start time before
+      // `currentTime` means "now" to the oscillator.
+
+      this.scheduled.set(cue.id, {
+        atMs: cue.atMs,
+        when,
+        oscillators: this.scheduleTone(cue.tone, when),
+      });
+    }
+
+    const forget = this.scheduled.size > MAX_SCHEDULE_ENTRIES;
+    for (const [id, entry] of this.scheduled) {
+      if (planned.has(id)) continue;
+      if (entry.atMs > nowMs) {
+        this.cancel(entry);
+        this.scheduled.delete(id);
+      } else if (forget) {
+        this.scheduled.delete(id);
+      }
+    }
+
+    return true;
+  }
+
+  /**
+   * Close the AudioContext and release resources.
+   */
+  async cleanup(): Promise<void> {
+    this.scheduled.clear();
+    this.clockOffsets = [];
+    this.output = null;
+    if (this.audioContext) {
+      try {
+        await this.audioContext.close();
+      } catch (error) {
+        console.warn('[ToneGeneratorWeb] Error closing AudioContext:', error);
+      }
+      this.audioContext = null;
+    }
+    this.initialized = false;
+  }
+
+  // -----------------------------------------------------------------------
+  // Private
+  // -----------------------------------------------------------------------
+
+  /**
+   * Schedule the oscillators of one tone, with its first segment starting
+   * at `when` (AudioContext time). Each segment gets its own oscillator
+   * and gain envelope; the nodes are garbage collected after they stop.
+   */
+  private scheduleTone(name: ToneName, when: number): OscillatorNode[] {
+    const ctx = this.audioContext;
+    const output = this.output;
+    const spec = TONE_SPECS[name];
+    if (!ctx || !output || !spec) return [];
+
+    const oscillators: OscillatorNode[] = [];
     let timeOffset = 0;
 
     for (let i = 0; i < spec.segments.length; i++) {
       const seg = spec.segments[i];
-      const startTime = now + timeOffset / 1000;
+      const startTime = when + timeOffset / 1000;
       const durationSec = seg.durationMs / 1000;
       const fadeTime = 0.005; // 5ms fade to avoid clicks
 
@@ -170,31 +350,26 @@ export class ToneGeneratorWeb {
 
       // Create gain node with fade envelope.
       const gainNode = ctx.createGain();
-      const effectiveVolume = seg.volume * masterVolume;
 
       // Start silent, fade in.
       gainNode.gain.setValueAtTime(0, startTime);
-      gainNode.gain.linearRampToValueAtTime(
-        effectiveVolume,
-        startTime + fadeTime,
-      );
+      gainNode.gain.linearRampToValueAtTime(seg.volume, startTime + fadeTime);
 
       // Sustain at full volume.
-      gainNode.gain.setValueAtTime(
-        effectiveVolume,
-        startTime + durationSec - fadeTime,
-      );
+      gainNode.gain.setValueAtTime(seg.volume, startTime + durationSec - fadeTime);
 
       // Fade out to avoid click.
       gainNode.gain.linearRampToValueAtTime(0, startTime + durationSec);
 
-      // Connect: oscillator -> gain -> destination.
+      // Connect: oscillator -> gain -> output bus.
       oscillator.connect(gainNode);
-      gainNode.connect(ctx.destination);
+      gainNode.connect(output);
 
       // Schedule start and stop.
       oscillator.start(startTime);
       oscillator.stop(startTime + durationSec + 0.01); // small buffer to complete fade
+
+      oscillators.push(oscillator);
 
       // Advance time offset for the next segment.
       timeOffset += seg.durationMs;
@@ -204,20 +379,45 @@ export class ToneGeneratorWeb {
         timeOffset += spec.gapMs;
       }
     }
+
+    return oscillators;
   }
 
   /**
-   * Close the AudioContext and release resources.
+   * The AudioContext time of the instant `nowMs`.
+   *
+   * `currentTime` moves in steps of one output buffer (tens of ms on some
+   * devices), so one reading can be that much behind. A reading is never
+   * ahead, so the largest recent difference between the audio clock and
+   * the wall clock is the best one. Using it for every cue keeps the cues
+   * exact relative to each other, and it follows slow drift between the
+   * two clocks.
    */
-  async cleanup(): Promise<void> {
-    if (this.audioContext) {
-      try {
-        await this.audioContext.close();
-      } catch (error) {
-        console.warn('[ToneGeneratorWeb] Error closing AudioContext:', error);
-      }
-      this.audioContext = null;
+  private contextTimeAt(ctx: AudioContext, nowMs: number): number {
+    const offset = ctx.currentTime - nowMs / 1000;
+    const best = Math.max(...this.clockOffsets, offset);
+
+    if (best - offset > CLOCK_JUMP_S) {
+      // The audio clock stood still (the browser suspended the context) or
+      // the wall clock jumped. Older readings no longer apply.
+      this.clockOffsets = [offset];
+      return ctx.currentTime;
     }
-    this.initialized = false;
+
+    this.clockOffsets.push(offset);
+    if (this.clockOffsets.length > CLOCK_WINDOW) this.clockOffsets.shift();
+    return nowMs / 1000 + best;
+  }
+
+  /** Stop a tone that has not started yet. */
+  private cancel(entry: ScheduledTone): void {
+    for (const oscillator of entry.oscillators) {
+      try {
+        oscillator.stop();
+        oscillator.disconnect();
+      } catch {
+        // Already stopped.
+      }
+    }
   }
 }

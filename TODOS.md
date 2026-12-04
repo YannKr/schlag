@@ -43,33 +43,21 @@
 **What:** Verify on real hardware: Android Doze/OEM battery optimization can delay DATE-trigger notifications (no SCHEDULE_EXACT_ALARM; test Samsung/Xiaomi); force-quitting mid-workout leaves up to 60 future notifications firing with no in-app cancel path (consider a wall-clock horizon cap or a final summary notification); iOS permission dialog appears while the timer is already counting.
 **Added:** 2026-06-10 via /ship adversarial review
 
-### Test the real audio output in CI
-**Priority:** P1
-**What:** Add a Playwright spec (Chromium only, it is silent when headless) that runs a short workout, records the sum of everything the app sends to the Web Audio destination, and fails when a sample goes over full scale or when `speechSynthesis.speak` is called with the voice countdown off. The method is proven: patch `AudioNode.prototype.connect` so that connections to the destination go through a recording node.
-**Why:** The unit tests mock the tone generator, so they cannot see clipping, overlap or stray speech. The 0.3.3.4 boundary distortion was in the web build from v1.0 and no test saw it.
-**Added:** 2026-12-04 via beep distortion investigation
-
-### One audio bus and one cue per moment
-**Priority:** P2
-**What:** (1) Web: send every tone through one master gain and a limiter (`DynamicsCompressorNode`) before the destination, so that tones that overlap cannot clip. (2) Let the timer engine give one boundary event, and let one function choose the sound for it. `useTimerLoop` now has three separate filters that remove cues after the engine made them (rest end beep, repeated name, start beep after an end beep). (3) Schedule cues on the audio clock (`AudioContext.currentTime`) some seconds ahead instead of on the animation frame. A hidden tab gets no animation frames, so the cue loop stops there (from the code, not measured).
-**Why:** Each fix for a burst of beeps added one more filter (a866386, f1146b9, 07e7e80, 0.3.3.4). The cause stays: cues are independent and nothing owns the mix.
-**Added:** 2026-12-04 via beep distortion investigation
-
 ### Voice countdown through Web Audio instead of speech synthesis
-**Priority:** P2
-**What:** For "3", "2", "1" and "Halfway", play recorded clips through the same Web Audio path as the beeps. Keep speech synthesis only for interval names, or remove it on web.
-**Why:** Browser speech synthesis is outside the app's audio path. It ignores the tab mute and the beep volume, it needs a prewarm, each browser and system voice sounds different, and Firefox made the prewarm audible (0.3.3.4). The voice countdown on Firefox was not checked by ear after that fix.
+**Priority:** P3
+**What:** Decided 2026-12-04: the voice stays on browser speech synthesis for now. Come back to this only if speech gives trouble again. The change would be: for "3", "2", "1" and "Halfway", play recorded clips as tones in the cue plan, through the same output bus as the beeps. It needs recordings with a licence that allows them in this repository (macOS system voices do not allow it; Piper did not install on Python 3.15), someone to listen to them, and a decision on interval names, which cannot be recorded, and on what the voice picker then controls.
+**Why:** Browser speech synthesis is outside the app's audio path. It ignores the tab mute and the beep volume, it cannot be scheduled ahead (in a background tab the beeps are exact and the voice is up to one second late), it needs a prewarm, and each browser and system voice sounds different. The voice countdown on Firefox was not checked by ear.
 **Added:** 2026-12-04 via beep distortion investigation
 
-### The first start beep does not play on Firefox
-**Priority:** P2
-**What:** `ToneGeneratorWeb.playTone` returns when the `AudioContext` is not `running`. On Firefox, `resume()` has not finished when the first interval-start cue fires, so that beep is lost. Wait for the `resume()` promise before the first cue, or schedule the tone and let the context play it when it starts.
-**Why:** The first beep of every workout is silent on Firefox.
-**Added:** 2026-12-04 via beep distortion investigation
+### Check the scheduled beeps on real devices and in a real background tab
+**Priority:** P1
+**What:** 0.3.4.0 was verified in headless Chromium, and by ear in headless Firefox on one Mac. Check on a phone (Safari on iOS, Chrome on Android): beeps on time against the display, beeps continue with the tab in the background and with the screen locked, and the first beep after Start plays. On native, check that each planned tone plays once (`AudioEngine.syncCues`); only mocks cover it.
+**Why:** Browsers throttle and suspend background pages in different ways, and headless Chromium has no real audio device.
+**Added:** 2026-12-04 via audio scheduling work
 
 ### Mute should also cut in-flight tones
 **Priority:** P3
-**What:** `setMuted(true)` stops TTS mid-utterance but lets an already-playing tone finish (built-in beeps are ≤1.5s so it's barely noticeable; a long custom end-audio file would keep playing). Add a `stopAll()` to the ToneGenerator interface and call it from `AudioEngine.setMuted`.
+**What:** Native only; web does this since 0.3.4.0 (output bus volume). `setMuted(true)` stops TTS mid-utterance but lets an already-playing tone finish (built-in beeps are ≤1.5s so it's barely noticeable; a long custom end-audio file would keep playing). Add a `stopAll()` to the ToneGenerator interface and call it from `AudioEngine.setMuted`.
 **Added:** 2026-06-10 via Gemini cross-model review
 
 ### Service worker cache eviction is racy under concurrent puts

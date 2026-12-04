@@ -10,6 +10,8 @@
  *      while 'running' never plays it.
  *   2. The interval-name announcement, which the end cue and the start cue
  *      can both trigger — sometimes on different ticks.
+ *   3. The tones, which the hook takes from the engine's plan and hands to
+ *      the audio engine on every tick.
  *
  * The real TimerEngine runs under jest fake timers (which also mock
  * Date.now, keeping the absolute-time math consistent). The audio engine
@@ -41,18 +43,31 @@ jest.mock('@/lib/notifications', () => ({
  */
 let mockFirstAudio: Record<string, jest.Mock> | null = null;
 
+/**
+ * Tones the hook's plan made due, in order. The mock plays the plan the way
+ * the real engine does on native: each cue once, when its time has come.
+ */
+let mockTones: string[] = [];
+
 jest.mock('@/lib/audio/audioEngine', () => ({
   AudioEngine: jest.fn().mockImplementation(function () {
     let muted = false;
+    const played = new Set<string>();
     const instance = {
       initialize: jest.fn().mockResolvedValue(undefined),
       unlockWebAudio: jest.fn(),
-      playIntervalStart: jest.fn(),
-      playCountdown: jest.fn(),
-      playIntervalEnd: jest.fn(),
-      playWorkoutComplete: jest.fn(),
+      syncCues: jest.fn((cues: Array<{ id: string; atMs: number; tone: string }>) => {
+        for (const cue of cues) {
+          if (cue.atMs <= Date.now() + 50 && !played.has(cue.id)) {
+            played.add(cue.id);
+            mockTones.push(cue.tone);
+          }
+        }
+        return true;
+      }),
       playPauseClick: jest.fn(),
-      playHalfway: jest.fn(),
+      speakCountdown: jest.fn(),
+      speakHalfway: jest.fn(),
       speakNextInterval: jest.fn(),
       stopSpeech: jest.fn(),
       setMuted: jest.fn((value: boolean) => {
@@ -148,6 +163,11 @@ function runLoop(ms: number) {
   });
 }
 
+/** How many times a tone has played. */
+function toneCount(tone: string): number {
+  return mockTones.filter((t) => t === tone).length;
+}
+
 /** Names passed to speakNextInterval, in order. */
 function spokenNames(): string[] {
   return audio().speakNextInterval.mock.calls.map((c) => c[0] as string);
@@ -157,6 +177,7 @@ beforeEach(() => {
   jest.useFakeTimers();
   jest.clearAllMocks();
   mockFirstAudio = null;
+  mockTones = [];
 });
 
 afterEach(() => {
@@ -182,7 +203,7 @@ describe('useTimerLoop completion flourish', () => {
 
     runLoop(5000);
 
-    expect(audio().playWorkoutComplete).toHaveBeenCalledTimes(1);
+    expect(toneCount('workoutComplete')).toBe(1);
   });
 
   it('plays it exactly once even as the loop keeps being driven', async () => {
@@ -191,7 +212,7 @@ describe('useTimerLoop completion flourish', () => {
 
     runLoop(9000);
 
-    expect(audio().playWorkoutComplete).toHaveBeenCalledTimes(1);
+    expect(toneCount('workoutComplete')).toBe(1);
   });
 
   it('plays no flourish before the workout is over', async () => {
@@ -200,7 +221,7 @@ describe('useTimerLoop completion flourish', () => {
 
     runLoop(4000);
 
-    expect(audio().playWorkoutComplete).not.toHaveBeenCalled();
+    expect(toneCount('workoutComplete')).toBe(0);
   });
 
   it('plays the interval end beep at a mid-workout boundary, not the flourish', async () => {
@@ -209,8 +230,8 @@ describe('useTimerLoop completion flourish', () => {
 
     runLoop(5000);
 
-    expect(audio().playIntervalEnd).toHaveBeenCalledTimes(1);
-    expect(audio().playWorkoutComplete).not.toHaveBeenCalled();
+    expect(toneCount('intervalEnd')).toBe(1);
+    expect(toneCount('workoutComplete')).toBe(0);
   });
 });
 
@@ -227,9 +248,9 @@ describe('useTimerLoop boundary beeps', () => {
 
     runLoop(5500);
 
-    expect(audio().playIntervalEnd).toHaveBeenCalledTimes(1);
+    expect(toneCount('intervalEnd')).toBe(1);
     // Only the start beep of the first interval.
-    expect(audio().playIntervalStart).toHaveBeenCalledTimes(1);
+    expect(toneCount('intervalStart')).toBe(1);
   });
 
   it('still plays the start beep after a rest, where the end beep is suppressed', async () => {
@@ -246,7 +267,7 @@ describe('useTimerLoop boundary beeps', () => {
 
     runLoop(7500);
 
-    expect(audio().playIntervalStart).toHaveBeenCalledTimes(2);
+    expect(toneCount('intervalStart')).toBe(2);
   });
 
   it('still plays the start beep when the user continues after the end beep has finished', async () => {
@@ -259,7 +280,97 @@ describe('useTimerLoop boundary beeps', () => {
     });
     runLoop(200);
 
-    expect(audio().playIntervalStart).toHaveBeenCalledTimes(2);
+    expect(toneCount('intervalStart')).toBe(2);
+  });
+});
+
+describe('useTimerLoop tones and voice', () => {
+  it('plays each planned tone of a workout once, in order', async () => {
+    render();
+    await startWorkout(
+      makeSequence({
+        intervals: [
+          { id: 'int-1', name: 'Push', duration_seconds: 5, color: '#E63946', note: '' },
+          { id: 'int-2', name: 'Pull', duration_seconds: 5, color: '#00B4D8', note: '' },
+        ],
+      }),
+    );
+
+    runLoop(10_500);
+
+    expect(mockTones).toEqual([
+      'intervalStart',
+      'countdown3',
+      'countdown2',
+      'countdown1',
+      'intervalEnd',
+      'countdown3',
+      'countdown2',
+      'countdown1',
+      'workoutComplete',
+    ]);
+  });
+
+  it('plays nothing more after a pause, and no tone twice after resume', async () => {
+    render();
+    await startWorkout(makeSequence());
+
+    runLoop(2200);
+    expect(mockTones).toEqual(['intervalStart', 'countdown3']);
+
+    act(() => {
+      hook.pause();
+    });
+    runLoop(5000);
+    expect(mockTones).toEqual(['intervalStart', 'countdown3']);
+
+    act(() => {
+      hook.resume();
+    });
+    runLoop(1000);
+    expect(mockTones).toEqual(['intervalStart', 'countdown3', 'countdown2']);
+  });
+
+  it('cancels the planned tones on stop', async () => {
+    render();
+    await startWorkout(makeSequence());
+    act(() => {
+      hook.stop();
+    });
+
+    expect(audio().syncCues).toHaveBeenLastCalledWith([]);
+  });
+
+  it('speaks the countdown through the voice, separate from the tones', async () => {
+    render();
+    await startWorkout(makeSequence());
+
+    runLoop(4200);
+
+    expect(audio().speakCountdown.mock.calls.map((c) => c[0])).toEqual([3, 2, 1]);
+    expect(audio().speakCountdown).toHaveBeenLastCalledWith(1, true);
+  });
+
+  it('plays only the flourish when beeps are off for the sequence', async () => {
+    render();
+    await startWorkout(
+      makeSequence({
+        audio_config: {
+          use_voice_countdown: false,
+          use_builtin_beeps: false,
+          announce_interval_names: false,
+          halfway_alert: false,
+        },
+        intervals: [
+          { id: 'int-1', name: 'Push', duration_seconds: 5, color: '#E63946', note: '' },
+        ],
+      }),
+    );
+
+    runLoop(5500);
+
+    expect(mockTones).toEqual(['workoutComplete']);
+    expect(audio().speakCountdown).toHaveBeenLastCalledWith(1, false);
   });
 });
 

@@ -45,6 +45,8 @@ Full PRD: `Schlag_PRD_v1.0.docx` in the repo root.
 | Workout complete | Multi-tone flourish (cannot be disabled) |
 | Pause/Resume | Subtle click |
 
+One tone per moment: `lib/timer/cuePlan.ts` is the only place that decides which tone plays when. At a work-to-work boundary the end double-beep plays and the next interval gets no start beep; a rest ends silently and the next work interval plays its start beep. Web schedules the plan on the audio clock (`ToneGeneratorWeb.syncSchedule`) through one output bus with a limiter; native plays each planned tone on the tick it comes due. `e2e/audio.spec.ts` checks the real output.
+
 Voice countdown (TTS via expo-speech in v1): announces "3... 2... 1..." and "Next: [interval name]."
 
 ### Platform-Specific
