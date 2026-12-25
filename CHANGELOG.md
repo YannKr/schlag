@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.4.1] - 2026-12-25
+
+### Fixed
+- **Starting a workout no longer erases your workout history.** Every save writes the whole list, but the history was loaded only by the History tab. A workout started before opening that tab replaced all stored sessions with the new one. Sessions lost this way cannot be recovered unless you exported them.
+- **Saving a sequence no longer erases your library.** The same fault: the library was loaded only by the library screen, so using a template or saving from the builder right after a reload on that page replaced every stored sequence.
+- **A workout opened by its address, or reloaded, starts.** It used to show "Sequence not found", because the library was not loaded.
+- Export history in Settings includes all sessions, also when History has not been opened.
+
+### Changed
+- The app loads the settings, the library and the history before the first screen shows, and every action that saves loads its data first if nothing has.
+
+### Added
+- Tests that run every saving action on a store that was not loaded, and browser tests of the four cases above (`e2e/data-loss.spec.ts`).
+
 ## [0.3.4.0] - 2026-12-04
 
 ### Changed

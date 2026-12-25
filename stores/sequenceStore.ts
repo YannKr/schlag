@@ -57,6 +57,15 @@ function persist(sequences: Sequence[]): Sequence[] {
   return sequences;
 }
 
+/**
+ * Read storage if nothing has yet. Every save writes the whole list, so a
+ * change made to a list that was never loaded would replace what is stored.
+ * Call this first in every action that saves.
+ */
+function ensureLoaded(get: () => SequenceStore): void {
+  if (!get().isLoaded) get().loadFromStorage();
+}
+
 /** Deep-clone a sequence by round-tripping through JSON. */
 function deepClone<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj)) as T;
@@ -90,12 +99,14 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   addSequence: (sequence) => {
+    ensureLoaded(get);
     set((state) => ({
       sequences: persist([...state.sequences, sequence]),
     }));
   },
 
   updateSequence: (id, updates) => {
+    ensureLoaded(get);
     set((state) => {
       const sequences = state.sequences.map((seq) =>
         seq.id === id
@@ -107,6 +118,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   },
 
   deleteSequence: (id) => {
+    ensureLoaded(get);
     set((state) => {
       const sequences = state.sequences.filter((seq) => seq.id !== id);
       return { sequences: persist(sequences) };
@@ -114,6 +126,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   },
 
   duplicateSequence: (id) => {
+    ensureLoaded(get);
     const state = get();
     const original = state.sequences.find((seq) => seq.id === id);
     if (!original) {
@@ -150,6 +163,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   addInterval: (sequenceId, interval, afterIndex) => {
+    ensureLoaded(get);
     set((state) => {
       const sequences = state.sequences.map((seq) => {
         if (seq.id !== sequenceId) return seq;
@@ -170,6 +184,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   },
 
   updateInterval: (sequenceId, intervalId, updates) => {
+    ensureLoaded(get);
     set((state) => {
       const sequences = state.sequences.map((seq) => {
         if (seq.id !== sequenceId) return seq;
@@ -187,6 +202,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   },
 
   deleteInterval: (sequenceId, intervalId) => {
+    ensureLoaded(get);
     set((state) => {
       const sequences = state.sequences.map((seq) => {
         if (seq.id !== sequenceId) return seq;
@@ -199,6 +215,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   },
 
   reorderIntervals: (sequenceId, fromIndex, toIndex) => {
+    ensureLoaded(get);
     set((state) => {
       const sequences = state.sequences.map((seq) => {
         if (seq.id !== sequenceId) return seq;
@@ -227,6 +244,7 @@ export const useSequenceStore = create<SequenceStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   importSequences: (data) => {
+    ensureLoaded(get);
     const state = get();
     const existingIds = new Set(state.sequences.map((s) => s.id));
 

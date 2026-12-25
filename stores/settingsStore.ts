@@ -32,7 +32,7 @@ export interface SettingsStore {
 // Store
 // ---------------------------------------------------------------------------
 
-export const useSettingsStore = create<SettingsStore>((set) => ({
+export const useSettingsStore = create<SettingsStore>((set, get) => ({
   settings: { ...DEFAULT_SETTINGS },
   isLoaded: false,
 
@@ -42,6 +42,8 @@ export const useSettingsStore = create<SettingsStore>((set) => ({
   },
 
   updateSetting: (key, value) => {
+    // A save writes every setting, so load first or the others are reset.
+    if (!get().isLoaded) get().loadFromStorage();
     set((state) => {
       const settings: AppSettings = { ...state.settings, [key]: value };
       saveSettings(settings);
