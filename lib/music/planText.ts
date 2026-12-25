@@ -3,7 +3,7 @@
  * music styles. Turns whatever was pasted into plain, predictable text.
  */
 
-import type { SegmentKind, StyleId } from './types';
+import type { StyleId } from './types';
 
 export const MAX_TEXT = 6000;
 
@@ -53,7 +53,7 @@ export const TOTAL_STRONG =
 export const TOTAL_WEAK = /\b(?:ride|run|row|cardio|strength|step|cycle|bike|treadmill)\b/;
 
 /** Longer names first, because each one is taken out of the text. */
-export const STYLES: [RegExp, StyleId][] = [
+const STYLES: [RegExp, StyleId][] = [
   [/\b(?:drum\s*(?:and|&|n|'n'|\+)\s*bass|d\s*(?:&|n|'n'|and|\+)\s*b|dnb|liquid funk|neurofunk)\b/, 'dnb'],
   [/\b(?:old\s*skool jungle|ragga jungle|jungle(?! gym))\b/, 'jungle'],
   [/(?<!\b(?:my|the|home|our) )\b(?:uk garage|speed garage|garage(?! gym)|ukg|2[\s-]?step|bassline)\b/, 'garage'],
@@ -65,19 +65,19 @@ export const STYLES: [RegExp, StyleId][] = [
   [/\b(?:psy[\s-]?trance|trance|goa)\b/, 'trance'],
   [/(?<!\b(?:my|the|full|at|open|our) )\b(?:(?:deep|tech|afro|acid|funky|progressive|french|piano) house|house(?: music)?|hosue|disco)\b/, 'house'],
 ];
-export const STYLE_NAMES = ['techno', 'trance', 'jungle', 'garage', 'synthwave', 'hardstyle'];
-export const OTHER_MUSIC = /\b(?:hip[\s-]?hop|rock|metal|pop|reggaeton|r&b|rnb|country|edm|rap|punk|funk|reggae|afrobeats?|amapiano|latin|salsa|trap)\b/g;
+const STYLE_NAMES = ['techno', 'trance', 'jungle', 'garage', 'synthwave', 'hardstyle'];
+const OTHER_MUSIC = /\b(?:hip[\s-]?hop|rock|metal|pop|reggaeton|r&b|rnb|country|edm|rap|punk|funk|reggae|afrobeats?|amapiano|latin|salsa|trap)\b/g;
 
 /** Words worth a spelling check, so "recvoery" and "mintues" still count. */
-export const SPELLING = [
+const SPELLING = [
   'minutes', 'minute', 'seconds', 'second', 'recovery', 'rounds', 'round', 'between',
   'warmup', 'cooldown', 'tabata', 'pyramid', 'sprint', 'sprints', 'repeat', 'every', 'boxing',
   'burpees', 'squats', 'followed', 'interval', 'intervals', 'session', ...STYLE_NAMES,
 ];
 /** Real words one slip away from the list above. */
-export const NOT_TYPOS = new Set(['rounded', 'sprinter', 'garbage', 'jingle', 'juggle', 'sessions', 'trace', 'repeats', 'squat', 'burpee']);
+const NOT_TYPOS = new Set(['rounded', 'sprinter', 'garbage', 'jingle', 'juggle', 'sessions', 'trace', 'repeats', 'squat', 'burpee']);
 
-export const NUMBER_WORDS: Record<string, number> = {
+const NUMBER_WORDS: Record<string, number> = {
   one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10,
   eleven: 11, twelve: 12, thirteen: 13, fourteen: 14, fifteen: 15, sixteen: 16, seventeen: 17,
   eighteen: 18, nineteen: 19, twenty: 20, thirty: 30, forty: 40, fourty: 40, 'forty-five': 45,
@@ -86,14 +86,14 @@ export const NUMBER_WORDS: Record<string, number> = {
 
 export const UNIT = String.raw`(?:hours?|hrs?|h|minutes?|mins?|mns?|m|seconds?|secs?|s)`;
 /** What gets repeated as a whole, and what one of them is made of. */
-export const ROUND_WORD = String.raw`(?:rounds?|rnds?|rds?|sets?|times|circuits?|cycles?|blocks?|laps?|series|repeats?|reps?)`;
+export const ROUND_WORD = String.raw`(?:rounds?|rnds?|rds?|sets?|times|circuits?|cycles?|blocks?|laps?|series|repeats?|repetitions?|reps?)`;
 export const PART_WORD = String.raw`(?:exercises?|stations?|moves?|movements?|drills?|intervals?|efforts?)`;
 export const NOISE = new Set(
   ('a an the of with w for and then at in on to per by each every is are x or my our your this that as so it ' +
     'min mins sec secs total time class session workout set sets round rounds block blocks music style playlist ' +
     'followed repeat repeats times main part section please plan format approx about around roughly plus ' +
     'spin spinning hiit bootcamp boxing tabata tabatas circuit circuits cardio training vibes tracks bpm all same ' +
-    'again long full after you ll get interval intervals exercise exercises').split(' '),
+    'again long full after you ll get there interval intervals exercise exercises').split(' '),
 );
 
 /** "4:30" or "1:05:00" to seconds. */
@@ -104,7 +104,7 @@ export function clockSeconds(text: string): number {
 // ---------------------------------------------------------------- cleaning
 
 /** True for one wrong, missing, extra or swapped letter. */
-export function oneSlip(a: string, b: string): boolean {
+function oneSlip(a: string, b: string): boolean {
   if (a === b || Math.abs(a.length - b.length) > 1) return false;
   let i = 0;
   while (i < a.length && a[i] === b[i]) i++;
@@ -114,7 +114,7 @@ export function oneSlip(a: string, b: string): boolean {
   return restA[0] === restB[1] && restA[1] === restB[0] && restA.slice(2) === restB.slice(2);
 }
 
-export function fixSpelling(text: string): string {
+function fixSpelling(text: string): string {
   return text.replace(/[a-z]{5,}/g, (word) => {
     if (SPELLING.includes(word) || NOT_TYPOS.has(word)) return word;
     // The first letter is almost never the wrong one, and it rules out most real words.
@@ -167,10 +167,14 @@ export function clean(raw: string): string {
     .replace(/(\d-\d+)-(?=min|sec|hour)/g, '$1 ')
     .replace(/\b(\d+) (?:additional|extra|more) (?=min|sec)/g, '$1 ')
     .replace(/\bbetween (?:the |all |your )?\d+ (?=sets|rounds|circuits|blocks|intervals|efforts)/g, 'between ')
+    .replace(/\b(\d+) (?:rounds|sets|times) (?:per|of|for|on|each) (?:each )?(?:exercise|move|station|drill)\b/g, 'x $1')
+    .replace(/\b(alternat\w*|switch\w*) between\b/g, '$1')
+    // "In between each round, take 2 minutes" to "take 2 minutes between rounds".
+    .replace(/(^|[.\n] *)(?:in )?between (?:each |every |all |the )?(round|set|circuit|block|exercise|interval|rep)s?,? ([^.\n]*\d[^.\n]*)/g, '$1$3 between $2s')
     // "2 more times" comes on top of the first time through.
     .replace(/\b(\d+) (?:more|additional|extra) times?\b/g, (_, n: string) => `${Number(n) + 1} times`)
     .replace(/\b(\d+) total (rounds|times|sets)\b/g, '$1 $2')
-    .replace(/\b(?:for )?a total of (?=\d+ (?:times|rounds|sets)\b)/g, '')
+    .replace(/\b(?:for )?a total of (?=\d+ (?:times|rounds|sets|intervals|repeats|circuits|cycles)\b)/g, '')
     .replace(/\b(\d+) times total\b/g, '$1 times')
     // "After 20 rounds, rest" and "until the 15-minute mark" repeat what was said.
     .replace(/\bafter (?:the |all )?\d+ (?:rounds|sets|times)\b/g, ' ')
@@ -181,26 +185,29 @@ export function clean(raw: string): string {
 /** Effort, speed and heart-rate numbers aren't times; take them out early. */
 export function dropMeasures(text: string): string {
   return text
+    // "3 min at 60%" is the easy half.
+    .replace(/(?:\bat|@) *(\d{2})(?: *- *\d{2,3})? *%(?! *(?:incline|grade|1?rm))(?: *(?:of *)?(?:your *)?(?:ftp|mhr|hrmax|max(?:imum)?(?: *(?:hr|heart rate))?))?/g, (all, low: string) => (Number(low) <= 65 ? ' zone1 ' : all))
     .replace(/\b(?:run|walk|hard|recovery|easy) ?: ?\d+(?:\.\d+)?(?:-\d+)?(?![\d:]| *(?:min|sec|s\b|m\b|x))/g, ' ')
     .replace(/\d+(?:\.\d+)?(?: *- *\d+(?:\.\d+)?)? *(?:%|per ?cent\b)(?: *(?:of *)?(?:your *)?(?:ftp|mhr|hrmax|max(?: *(?:hr|heart rate))?|incline|effort|1?rm)\b)?/g, ' ')
     .replace(/\brpe *(?:of|:)? *(\d+)(?: *- *\d+)?(?: *\/ *10)?/g, ' rpe$1 ')
     .replace(/\b(\d+) out of 10\b/g, ' rpe$1 ')
     .replace(/\b(?:spm|rpm|stroke rate|damper) *:? *\d+(?: *- *\d+)?/g, ' ')
+    .replace(/\b(incline|speed|resistance) (?:down |up )?(?:to|by) \d+(?:\.\d+)?(?! *(?:min|sec))/g, '$1')
     .replace(/\bat (?:a |the )?(?:speed|incline|resistance|level|pace) (?:of )?\d+(?:\.\d+)?/g, ' ')
     .replace(/\b\d\/\d (?=pace|effort|speed)/g, ' ')
     // Zones say how hard, and the easiest one is a recovery.
     .replace(/\b(?:zones?|z) ?(\d)(?: ?[-/] ?\d)?(?!\d)/g, ' zone$1 ')
     .replace(/\b(\d)(?: *- *\d+)? *\/ *10\b(?! *(?:x|s\b|sec|for|\d))/g, ' rpe$1 ')
-    .replace(/\b(?:level|lvl|gear|resistance|incline|speed|cadence) *:? *\d+(?! *(?:min|sec|s\b|m\b|x))(?:\.\d+)?(?: *[-/] *\d+(?:\.\d+)?)?(?! *(?:x|min|sec))/g, ' ')
-    .replace(/\d+(?:\.\d+)?(?: *- *\d+(?:\.\d+)?)? *(?:rpm|mph|kph|km\/h|kmh|watts?|w\/kg|kgs?|lbs?|kcal|cals?|calories|spm|strokes? per minute|bpm)\b\+?/g, ' ')
+    .replace(/\b(?:level|lvl|effort|gear|resistance|incline|speed|cadence) *:? *\d+(?! *(?:min|sec|s\b|m\b|x))(?:\.\d+)?(?: *[-/] *\d+(?:\.\d+)?)?(?! *(?:x|min|sec))/g, ' ')
+    .replace(/\d+(?:\.\d+)?(?: *- *\d+(?:\.\d+)?)? *(?:rpm|mph|miles (?:per|an) hour|kph|km\/h|kmh|watts?|w\/kg|kgs?|lbs?|kcal|cals?|calories|spm|strokes? per minute|bpm)\b\+?/g, ' ')
     .replace(/\b(?:\d+(?:\.\d+)? *k|mile|marathon|half marathon) (?:race )?(?:pace|effort|speed)\b/g, ' ')
-    .replace(/\b(?:round|set|block|circuit|part|station|weeks?|day|exercise|interval|song|track|example|tabata|workout) *#? *\d+(?: and \d+)? *(?=[:.()|-]|$|\n)/gm, ' ')
+    .replace(/\b(?:round|set|block|circuit|part|station|weeks?|day|exercise|interval|song|track|example|tabata|workout) *#? *\d+(?: and \d+)? *(?=[:.)|-]|$|\n)/gm, ' ')
     .replace(/\b(exercise|station|move) \d+\b/g, '$1')
     .replace(/\badd \d+(?:\.\d+)?(?= )/g, 'add')
     .replace(/# *\d+/g, ' ');
 }
 
-export function styleForTempo(bpm: number): StyleId {
+function styleForTempo(bpm: number): StyleId {
   if (bpm >= 156) return 'dnb';
   if (bpm >= 146) return 'hardstyle';
   if (bpm >= 139) return 'grime';

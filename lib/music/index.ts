@@ -5,14 +5,21 @@ import { buildGrid } from './grid';
 import { Renderer, resolveMix } from './render';
 import { SectionWriter, addCountdown, type Style } from './style';
 import { dnb } from './styles/dnb';
+import { garage } from './styles/garage';
+import { grime } from './styles/grime';
 import { hardstyle } from './styles/hardstyle';
 import { house } from './styles/house';
 import { jungle } from './styles/jungle';
+import { soca } from './styles/soca';
+import { synthwave } from './styles/synthwave';
 import { techno } from './styles/techno';
+import { trance } from './styles/trance';
 import type { ClassPlan, StyleId, Track, TrackOptions } from './types';
 
 /** Finished styles, in the order a picker should show them. */
-export const STYLES: readonly Style[] = [house, jungle, dnb, techno, hardstyle];
+export const STYLES: readonly Style[] = [
+  house, jungle, dnb, garage, grime, soca, techno, trance, hardstyle, synthwave,
+];
 
 export function getStyle(id: StyleId): Style {
   const style = STYLES.find((candidate) => candidate.id === id);

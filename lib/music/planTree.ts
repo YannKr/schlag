@@ -32,6 +32,8 @@ export interface Group {
   pair: boolean;
   /** "6 exercises": only a count when the exercises aren't listed. */
   weak: boolean;
+  /** Repeated by "8 rounds", not by "x 8": more exercises go inside. */
+  byRounds: boolean;
 }
 
 /** Something named without a time: "hill". */
@@ -91,12 +93,16 @@ export interface Context extends Remarks {
   classType: string;
   /** An EMOM or AMRAP: "10 burpees" needs no time of its own. */
   byReps: boolean;
+  /** "With equal recovery": a rest without a number. */
+  isEqual: boolean;
   /** Length of the whole thing according to a title: checked, never filled. */
   stated: number;
   /** Remarks about the music, which say nothing about the intervals. */
   styleProblems: Set<string>;
   /** Sums the text states. Each must match something we built. */
   claims: Set<number>;
+  /** Every count read. Each must show up as a repeat or as a number of parts. */
+  counts: Set<number>;
 }
 
 /** Something we are not sure about: the result needs a look. */
@@ -105,12 +111,12 @@ export function doubt(ctx: Remarks, message: string): void {
 }
 
 export function group(count: number, items: Node[], extra: Partial<Group> = {}): Group {
-  return { t: 'group', count, items, between: null, inner: null, pair: false, weak: false, ...extra };
+  return { t: 'group', count, items, between: null, inner: null, pair: false, weak: false, byRounds: false, ...extra };
 }
 
-export const FILLER_WORDS = new Set('of with w and then for at the a an to by as x - in each between per'.split(' '));
+const FILLER_WORDS = new Set('of with w and then for at the a an to by as x - in each between per'.split(' '));
 
-export function cleanLabel(words: string, fallback: string): string {
+function cleanLabel(words: string, fallback: string): string {
   const parts = words
     .replace(/\brpe\d+\b/g, ' ')
     .replace(/[^\p{L}\p{N}\s'&-]/gu, ' ')
@@ -166,36 +172,36 @@ export function makeSeg(seconds: number, words: string, kind = classify(words)):
 
 // ---------------------------------------------------------------- tokens
 
-export function unitSeconds(unit: string): number {
+function unitSeconds(unit: string): number {
   if (unit.startsWith('h')) return 3600;
   return unit.startsWith('m') ? 60 : 1;
 }
 
 /** Bare numbers: "3/1" is boxing minutes, "40/20" is seconds. */
-export function bareSeconds(values: number[]): number[] {
+function bareSeconds(values: number[]): number[] {
   const inMinutes = Math.max(...values) <= 5 || Math.min(...values) <= 3;
   return values.map((value) => value * (inMinutes ? 60 : 1));
 }
 
-export const TIME = String.raw`(?:\d{1,2}(?::\d{2}){1,2}|:\d{2}|\d+(?:\.\d+)?|\.\d+)`;
+const TIME = String.raw`(?:\d{1,2}(?::\d{2}){1,2}|:\d{2}|\d+(?:\.\d+)?|\.\d+)`;
 // Only spaces inside these, never \s: a time must not run on into the next line.
-export const RE_LADDER = new RegExp(`^${TIME} *(?:${UNIT}\\b)? *([-/,]) *${TIME} *(?:${UNIT}\\b)?(?: *\\1 *${TIME} *(?:${UNIT}\\b)?){1,30}(?![\\d:])`);
-export const RE_PAIR = new RegExp(`^(${TIME}) *(${UNIT}\\b)? *([/-]) *(${TIME}) *(${UNIT}\\b)?`);
-export const RE_TIME = new RegExp(`^(${TIME}) *-? *(${UNIT}(?![a-z]))?`);
-export const RE_COUNT_WORD = new RegExp(`^(?:(${ROUND_WORD})|(${PART_WORD}))(?![a-z])`);
-export const RE_EVERY = new RegExp(
+const RE_LADDER = new RegExp(`^${TIME} *(?:${UNIT}\\b)? *([-/,]) *${TIME} *(?:${UNIT}\\b)?(?: *\\1 *${TIME} *(?:${UNIT}\\b)?){1,30}(?![\\d:])`);
+const RE_PAIR = new RegExp(`^(${TIME}) *(${UNIT}\\b)? *([/-]) *(${TIME}) *(${UNIT}\\b)?`);
+const RE_TIME = new RegExp(`^(${TIME}) *-? *(${UNIT}(?![a-z]))?`);
+const RE_COUNT_WORD = new RegExp(`^(?:(${ROUND_WORD})|(${PART_WORD}))(?![a-z])`);
+const RE_EVERY = new RegExp(
   `^(?:(emom|every (?:minute|min)\\b)|e(\\d)mom|e(\\d{2,3})s?(?:om)?\\b|every (${TIME}) *(${UNIT}\\b)?)`,
 );
-export const RE_DISTANCE = /^(?:\d+(?:\.\d+)? *(?:km|k|met(?:er|re)s?|miles?|mi|yards?|yds?)|(?:[1-9]\d{2,}|50|75) *m)\b/;
+const RE_DISTANCE = /^(?:\d+(?:\.\d+)? *(?:km|k|met(?:er|re)s?|miles?|mi|yards?|yds?)|(?:[1-9]\d{2,}|50|75) *m)\b/;
 
-export function readTime(value: string, unit: string | undefined): number | null {
+function readTime(value: string, unit: string | undefined): number | null {
   if (value.startsWith(':')) return Number(value.slice(1));
   if (value.includes(':')) return clockSeconds(value);
   return unit ? Number(value) * unitSeconds(unit) : null;
 }
 
 /** "20-40-60-40-20" or "1-2-3-2-1 min": efforts of changing length. */
-export function readLadder(source: string): number[] | null {
+function readLadder(source: string): number[] | null {
   const parts = source.split(/[-/,]/).map((part) => RE_TIME.exec(part.trim()));
   const steps: (number | null)[] = [];
   let unit: string | undefined;
@@ -253,8 +259,9 @@ export class Reader {
       } else if ((match = /^(?:followed by|plus)\b/.exec(rest))) {
         flush(0);
       } else if ((match = /^\+ */.exec(rest))) {
-        // "20 s on + 10 s off x 8" is one thing, "(5 x 2 min) + (4 x 1 min)" two.
-        if (!/^[^,\n+]*(?:\+[^,\n+]*)*x *\d+ *(?:$|[,\n])/.test(rest) || current.some((token) => token.t === 'x')) flush(0);
+        // "4 x 1 min + 1 min easy" and "20 s on + 10 s off x 8" are one thing,
+        // "(5 x 2 min) + (4 x 1 min)" and "40/20 x 8 + 5 min hill" are two.
+        if (/^\+ *(?:\(|\d+ *(?:x|rounds|sets)\b)/.test(rest) || (current[current.length - 2]?.t === 'x' && current[current.length - 1].t === 'num')) flush(0);
       } else if ((match = this.sum(rest, current))) {
         // Pushed by sum().
       } else if ((match = this.time(rest, current))) {
@@ -269,7 +276,8 @@ export class Reader {
       } else if ((match = /^[,;.]/.exec(rest))) {
         // "Run hard, above race pace for 75 seconds" is one effort.
         const said = current.every((token) => token.t === 'word') ? wordsOf(current) : '';
-        if (!((HARD.test(said) || SOFT.test(said) || REST.test(said)) && /^, *[a-z][^,\n]*\d/.test(rest))) flush(0);
+        const alone = said !== '' && new RegExp(`^, *${TIME} *${UNIT} *(?:[,.;\\n]|$)`).test(rest);
+        if (!alone && !((HARD.test(said) || SOFT.test(said) || REST.test(said)) && /^, *[a-z][^,\n]*\d/.test(rest))) flush(0);
       } else if (rest[0] === '|') {
         // A table: "5 min | climb" is one row, "40 s on | 20 s off" two times.
         match = /^\|/.exec(rest);
@@ -310,7 +318,7 @@ export class Reader {
     }
     // Remarks: "(low resistance)", "(24k men / 16k women)", "(so if your last was 3)".
     const useful = new RegExp(`\\d *-? *${UNIT}\\b|\\d */ *\\d|\\bx *\\d|\\d *x\\b|\\d+ *${ROUND_WORD}|\\d:\\d`).test(inside);
-    if (!useful && !(REST.test(inside) && inside.length < 24) && !WARM.test(inside)) {
+    if (!useful && !(REST.test(inside) && inside.length < 24) && !(WARM.test(inside) && inside.split(' ').length <= 3)) {
       this.at = end;
       return;
     }
@@ -334,7 +342,7 @@ export class Reader {
   private sum(rest: string, current: Token[]): RegExpExecArray | null {
     const said = new RegExp(`^(?:(?:for |in )?(?:a )?total(?: of| time)?:? *(?:a )?|= *)(${TIME}) *-? *(${UNIT})\\b(?: total)?`).exec(rest);
     const length = said ?? new RegExp(`^for (?:the next |another )?(${TIME}) *-? *(${UNIT})\\b(?! *(?:each|per))`).exec(rest);
-    const after = new RegExp(`^(${TIME}) *-? *(${UNIT})\\b *(?:total|in total|(?:block |blocks |sets? )?(?:of(?= \\d)|,? *(?:comprising|alternating|made up of|which (?:switches|alternates) between)))`).exec(rest);
+    const after = new RegExp(`^(${TIME}) *-? *(${UNIT})\\b *(?:total|in total|(?:block |blocks |sets? )?(?:of(?= \\d)|,? *(?:comprising|alternating|made up of|which (?:switches|alternates))))`).exec(rest);
     const match = length ?? after;
     const seconds = match ? readTime(match[1], match[2]) : null;
     if (!match || !seconds) return null;
@@ -447,21 +455,21 @@ export interface Read {
   fill: number;
 }
 
-export function wordsOf(tokens: Token[]): string {
+function wordsOf(tokens: Token[]): string {
   return tokens
     .map((token) => (token.t === 'word' ? token.text : ''))
     .filter(Boolean)
     .join(' ');
 }
 
-export function isTimed(token: Token | undefined): boolean {
+function isTimed(token: Token | undefined): boolean {
   return token !== undefined && ['dur', 'pair', 'ladder', 'sub', 'every'].includes(token.t);
 }
 
-export const TIME_WORD = /^(?:on|off|work|rest|recovery|easy|hard|between|recover|break|sprint)$/;
+const TIME_WORD = /^(?:on|off|work|rest|recovery|easy|hard|between|recover|break|sprint)$/;
 
 /** Bare numbers beside "on", "off" or "rest" are times; give them a unit. */
-export function settleNumbers(tokens: Token[], ctx: Context): Token[] {
+function settleNumbers(tokens: Token[], ctx: Context): Token[] {
   const out = tokens.map((token) => ({ ...token }));
   const isTimeWord = (token: Token | undefined): boolean => token?.t === 'word' && TIME_WORD.test(token.text);
   const bare: { at: number; n: number }[] = [];
@@ -510,7 +518,7 @@ export function settleNumbers(tokens: Token[], ctx: Context): Token[] {
 }
 
 /** Take "8 x", "x 8", "4 rounds" and "circuits: 4" out of the tokens. */
-export function takeCounts(tokens: Token[], read: Read): Token[] {
+function takeCounts(tokens: Token[], read: Read): Token[] {
   const used = new Set<number>();
   const firstTimed = tokens.findIndex(isTimed);
   tokens.forEach((token, i) => {
@@ -543,17 +551,17 @@ export function takeCounts(tokens: Token[], read: Read): Token[] {
       read.prefix.push({ n, weak: false });
       used.add(i);
     } else if (before?.t === 'word' && twoBack?.t === 'round' && leads && !timedLater) {
-      read.prefix.push({ n, weak: twoBack.weak });
+      read.prefix.push({ n, weak: twoBack.weak, round: !twoBack.weak });
       used.add(i).add(i - 1);
     }
   });
   return tokens.filter((_, i) => !used.has(i));
 }
 
-export const TABATA_ROUND = (): Node[] => [makeSeg(20, 'tabata', 'work'), makeSeg(10, 'rest', 'rest')];
+const TABATA_ROUND = (): Node[] => [makeSeg(20, 'tabata', 'work'), makeSeg(10, 'rest', 'rest')];
 
 /** "EMOM 10", "every 90 seconds for 15 minutes", "tabata x 8". */
-export function readFormat(left: Token[], read: Read, ctx: Context): boolean {
+function readFormat(left: Token[], read: Read, ctx: Context): boolean {
   const every = left.find((token) => token.t === 'every');
   const number = left.find((token) => token.t === 'num');
   const counts = [...read.prefix, ...read.suffix];
@@ -586,7 +594,7 @@ export function readFormat(left: Token[], read: Read, ctx: Context): boolean {
  * "15 s sprint, 45 s spin": next to something hard, the soft part is the
  * recovery. "Moderate" and "steady" only when there is nothing else to choose.
  */
-export function soften(nodes: Node[]): Node[] {
+function soften(nodes: Node[]): Node[] {
   const isHard = (node: Node): boolean => node.t === 'seg' && node.kind === 'work' && HARD.test(node.words);
   if (!nodes.some(isHard)) return nodes;
   return nodes.map((node) => {
@@ -597,7 +605,7 @@ export function soften(nodes: Node[]): Node[] {
 }
 
 /** Hand every time in the clause the words that belong to it. */
-export function chunk(left: Token[]): { token: Token; words: string }[] {
+function chunk(left: Token[]): { token: Token; words: string }[] {
   const matters = left.filter((token) => token.t !== 'word' || !NOISE.has(token.text));
   // "squats 40s, rest 20s" against "40s squats, 20s rest".
   const wordsFirst =
@@ -621,7 +629,7 @@ export function chunk(left: Token[]): { token: Token; words: string }[] {
   return chunks.map(({ token, words }) => ({ token, words: words.filter(Boolean).join(' ') }));
 }
 
-export function readClause(clause: Clause, ctx: Context): Read {
+function readClause(clause: Clause, ctx: Context): Read {
   const tokens = settleNumbers(clause.tokens, ctx);
   const read: Read = { nodes: [], prefix: [], suffix: [], words: wordsOf(tokens), between: null, untimed: null, fill: 0 };
   const left = takeCounts(tokens, read).filter((token) => {
@@ -630,6 +638,11 @@ export function readClause(clause: Clause, ctx: Context): Read {
     else return true;
     return false;
   });
+  for (const { n, weak } of [...read.prefix, ...read.suffix]) if (n > 1 || !weak) ctx.counts.add(n);
+  for (const token of left) {
+    if (token.t === 'dur') ctx.claims.add(token.seconds);
+    if (token.t === 'pair') ctx.claims.add(token.work).add(token.rest);
+  }
   const distance = left.find((token) => token.t === 'untimed');
   if (distance?.t === 'untimed') read.untimed = distance.text;
   if (readFormat(left, read, ctx)) return read;
@@ -667,6 +680,10 @@ export function readClause(clause: Clause, ctx: Context): Read {
     }
   }
 
+  if (chunks.length > 1 && chunks.slice(1).some(({ token, words }) => token.t === 'dur' && words === '') && !hasRest(read.nodes) && read.between === null) {
+    doubt(ctx, 'Two times next to each other, but not which one is the rest.');
+  }
+
   const [first, second] = read.nodes;
   if (read.nodes.length === 2 && second.t === 'seg') {
     if (first.t === 'group' && !first.pair && first.count === 1 && second.kind === 'rest') {
@@ -701,7 +718,7 @@ function interleave(items: Node[], rest: Seg): Node[] {
 function repeat(count: Count, body: Node[]): Node[] {
   const [only] = body;
   const isPair = body.length === 1 && only.t === 'group' && only.pair && only.count === 1;
-  return isPair ? [{ ...only, count: count.n }] : [group(count.n, soften(body))];
+  return isPair ? [{ ...only, count: count.n, byRounds: count.round === true }] : [group(count.n, soften(body), { byRounds: count.round === true })];
 }
 
 function withKind(nodes: Node[], kind: SegmentKind): Node[] {
@@ -712,7 +729,7 @@ function withKind(nodes: Node[], kind: SegmentKind): Node[] {
 }
 
 /** Something an instructor would call a part of the class. */
-export function isName(words: string): boolean {
+function isName(words: string): boolean {
   const real = words.split(/\s+/).filter((word) => word.length > 1 && !NOISE.has(word) && /\p{L}/u.test(word));
   // "Increase the resistance slightly" is advice, not an exercise.
   const isOrder = /\b(?:increase|decrease|reduce|keep|add|start|return|set|turn|pick|focus|stay|adjust|slightly|same|try|choose|aim)\b/.test(words);
@@ -786,6 +803,10 @@ class TreeBuilder {
     const { open } = this;
     if (!open) return;
     const works = open.items.filter((item) => item.t !== 'seg' || item.kind === 'work').length;
+    const [before, final] = open.items.slice(-2);
+    if (open.items.length > 2 && open.count > 1 && isRest(before) && isRest(final)) {
+      doubt(this.ctx, `Read the ${spoken(final.seconds)} rest as part of each of the ${open.count} rounds. Is that right?`);
+    }
     if (open.weak && works > 1) open.count = 1;
     if (open.inner) open.items = interleave(open.items, open.inner);
     open.items = soften(open.items);
@@ -803,7 +824,10 @@ class TreeBuilder {
   }
 
   private start(count: Count, items: Node[], inline: boolean): Group {
+    // "5 rounds: 3 min hard, 90 s easy / 5 min rest / 5 rounds:": the second rest stands between the two.
+    const extra = this.open && this.open.items.slice(-2).every(isRest) && this.open.items.length > 2 ? this.open.items.pop() : undefined;
     this.close();
+    if (extra) this.out.push(extra);
     this.block.explicit = true;
     const next = group(count.n, items, { weak: count.weak });
     this.out.push(next);
@@ -845,9 +869,7 @@ class TreeBuilder {
         if (!explicit && Number.isInteger(times) && times <= 20) {
           this.out.splice(from, body.length, group(times, body));
           doubt(this.ctx, `Repeated the ${heading.title || 'part'} list ${times} times, because it says ${spoken(total)}.`);
-        } else if (isRest(last) && Math.abs(total - (length - last.seconds)) <= 1) {
-          this.out.pop();
-        } else {
+        } else if (!isRest(last) || Math.abs(total - (length - last.seconds)) > 1) {
           doubt(this.ctx, `"${heading.title || 'This part'}" says ${spoken(total)}, but what is listed comes to ${spoken(length)}.`);
         }
       }
@@ -1011,13 +1033,16 @@ class TreeBuilder {
   private addCounts(i: number, counts: Count[]): void {
     const { tokens } = this.clauses[i];
     const words = wordsOf(tokens.filter((token, k) => !(token.t === 'word' && tokens[k - 1]?.t === 'round')));
-    const isInstruction = /\b(?:repeat|perform|complete|do|following)\b/.test(words);
+    const all = this.reads[i].words;
+    const isInstruction = /\b(?:repeat|perform|complete|do|following)\b/.test(all);
     const name: Name | null =
       counts.length > 0 && isName(words) && !isInstruction && !/bag|pads/.test(words) ? { t: 'name', label: cleanLabel(words, 'Block') } : null;
     const nameFirst = tokens.findIndex((token) => token.t === 'word' && !NOISE.has(token.text)) < tokens.findIndex((token) => token.t === 'num');
     if (name && nameFirst) this.list().push(name);
     if (counts.length === 0) this.repeatUncounted();
-    for (const count of counts) this.addCount(i, count);
+    // "Repeat the cycle for 4 intervals": here intervals are rounds.
+    const isRepeat = /\brepeat\b/.test(all);
+    for (const count of counts) this.addCount(i, isRepeat ? { ...count, weak: false } : count);
     if (name && !nameFirst) this.list().push(name);
   }
 
@@ -1040,7 +1065,7 @@ class TreeBuilder {
     const everything = /\b(?:whole|entire|everything|all)\b/.test(words) && /\b(?:repeat|complete|perform|do)\b/.test(words);
     const tail = this.out[this.out.length - 1];
     if (count.weak && !open && (tail?.t === 'group' || isRest(tail)) && this.multiplyPair(count)) return;
-    const pending = open ? open.items.length > 0 : this.reach(everything ? this.block.from : this.mark) < this.out.length;
+    const pending = open ? open.items.length > 0 : this.out.slice(this.reach(everything ? this.block.from : this.mark)).some((node) => node.t !== 'name');
     if ((this.clauses[i].colon && !/\brepeat\b/.test(words)) || /\bfollowing\b/.test(words) || !pending) {
       this.addHeader(i, count);
       return;
@@ -1074,7 +1099,10 @@ class TreeBuilder {
     const last = list[list.length - 1];
     const host = last?.t === 'group' && last.count > 1 && !last.pair ? last.items : list;
     const pair = host.slice(-2);
-    if (last?.t === 'group' && last.pair && last.count > 1) {
+    if (last?.t === 'group' && last.count > 1 && !last.byRounds) {
+      // "20/10 x 8, 4 exercises"
+      list[list.length - 1] = group(count.n, [last]);
+    } else if (last?.t === 'group' && last.pair && last.count > 1) {
       // Rounds were counted first and went onto the pair itself.
       list[list.length - 1] = group(last.count, [group(count.n, last.items, { pair: true })], { between: last.between });
     } else if (isOnePair(pair[pair.length - 1])) {
@@ -1210,6 +1238,7 @@ class TreeBuilder {
     if (clause.gap !== 0) return body;
     // "squats 40 s rest 20 s, lunges 40 s rest 20 s x 3"
     if (body.length === 2 && isNamedPair(body) && isNamedPair(pending.slice(-2))) return take();
+    if (/\b(?:do this|do these|repeat)\b/.test(wordsOf(clause.tokens))) return take();
     const works = [...pending, ...body];
     if (!works.every((node) => node.t === 'seg')) return body;
     // "30 s squats, 30 s lunges, 30 s plank x 3", but not "5 min jog, 30 s sprint x 10".
@@ -1263,37 +1292,37 @@ export function buildTree(input: Clause[], ctx: Context): Node[] {
 
 // ---------------------------------------------------------------- tree to list
 
-export function rename(node: Node, label: string): Node {
+function rename(node: Node, label: string): Node {
   if (node.t === 'group') return { ...node, items: node.items.map((item) => rename(item, label)) };
   if (node.t === 'name' || node.kind !== 'work') return { ...node };
   return { ...node, label, intensity: intensityOf('work', label.toLowerCase()) };
 }
 
-export function isPlainWork(node: Node | undefined): node is Seg {
+function isPlainWork(node: Node | undefined): node is Seg {
   return node?.t === 'seg' && node.kind === 'work' && node.label === DEFAULT_LABEL.work;
 }
 
-export function isNamedPair(nodes: Node[]): boolean {
+function isNamedPair(nodes: Node[]): boolean {
   const [work, rest] = nodes;
   return nodes.length === 2 && work.t === 'seg' && work.kind === 'work' && !isPlainWork(work) && isRest(rest);
 }
 
-export function isRest(node: Node | undefined): node is Seg {
+function isRest(node: Node | undefined): node is Seg {
   return node?.t === 'seg' && node.kind === 'rest';
 }
 
-export function isOnePair(node: Node | undefined): node is Group & { count: 1 } {
+function isOnePair(node: Node | undefined): node is Group & { count: 1 } {
   return node?.t === 'group' && node.pair && node.count === 1;
 }
 
 /** "40/20: squats, lunges, plank" gives every name the same work and rest. */
-export function shareTimes(nodes: Node[]): Node[] {
+export function shareTimes(nodes: Node[], ctx: Remarks): Node[] {
   const out: Node[] = [];
   let i = 0;
   while (i < nodes.length) {
     const node = nodes[i];
     if (node.t !== 'name') {
-      out.push(node.t === 'group' ? { ...node, items: shareTimes(node.items) } : node);
+      out.push(node.t === 'group' ? { ...node, items: shareTimes(node.items, ctx) } : node);
       i++;
       continue;
     }
@@ -1308,6 +1337,10 @@ export function shareTimes(nodes: Node[]): Node[] {
     } else if (isOnePair(last)) {
       if (last.items.some(isPlainWork)) out.pop();
       out.push(...names.map((name) => rename(last, name)));
+    } else if (names.length > 1 && last?.t === 'group' && last.byRounds && last.items.length <= 2 && (last.count < 6 || last.count % names.length !== 0)) {
+      // "3 rounds of 40/20: squats, lunges, plank": every round has them all.
+      if (last.count % names.length === 0) doubt(ctx, `Read as ${last.count} rounds of all ${names.length} exercises. Is that right?`);
+      out[out.length - 1] = { ...last, pair: false, items: names.flatMap((name) => last.items.map((item) => rename(item, name))) };
     } else if (names.length > 1 && last?.t === 'group' && last.pair && last.count % names.length === 0) {
       out[out.length - 1] = group(last.count / names.length, names.map((name) => rename({ ...last, count: 1 }, name)));
     } else if (names.length > 1 && isRest(last) && isPlainWork(before)) {

@@ -569,7 +569,7 @@ export const grime: Style<GrimeSong> = {
     reverb: { seconds: 1.6, damp: 6500 },
     glue: 0.5,
     push: 0.5,
-    eq: [{ type: 'highshelf', frequency: 6500, gainDb: 4.5 }],
+    eq: [{ type: 'highshelf', frequency: 6500, gainDb: 4 }, { type: 'peak', frequency: 3500, gainDb: 2.5, q: 0.7 }],
   },
   song: writeSong,
   compose(s, song) {

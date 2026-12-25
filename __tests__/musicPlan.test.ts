@@ -43,7 +43,51 @@ describe('parsePlan', () => {
     ['warm up 5, 4 x 45/15 rest 1 min, cool down 5', `U300 ${times(4, 'w45 r15')} r60 C300`],
   ])('reads %j', (text, expected) => {
     expect(short(text)).toBe(expected);
-    expect(parsePlan(text).problems).toEqual([]);
+    expect(parsePlan(text)).toMatchObject({ problems: [], confidence: 'sure' });
+  });
+
+  it.each([
+    [
+      'a repeat covers its own block only',
+      'Block A\n40s squats\n20s rest\nRepeat 4 times\nBlock B\n30s burpees\n30s rest\nRepeat 5 times',
+      `${times(4, 'w40 r20')} ${times(5, 'w30 r30')}`,
+    ],
+    [
+      'heading minutes are a sum',
+      'Warm up (1 minute)\nJog - 30 seconds\nJumping jacks - 30 seconds\nIntervals (4 minutes)\nHigh knees - 30 seconds work, 30 seconds rest\nRepeat (4 times total)\nCool down (2 minutes)',
+      `U30 U30 ${times(4, 'w30 r30')} C120`,
+    ],
+    ['a stated total is a sum', '10 min warm up\nAlternate 20 seconds fast with 40 seconds slow for a total of 10 times (10 minutes)\n5 min cool down', `U600 ${times(10, 'w20 r40')} C300`],
+    ['minutes of a pair', '12 minutes of 30/30', times(12, 'w30 r30')],
+    ['a joined pair repeats whole', '45s squats + 15s rest x 6', times(6, 'w45 r15')],
+    ['rounds times exercises', '4 rounds. 6 exercises. 40 seconds on, 20 seconds off. 1 minute rest between rounds.', times(4, times(6, 'w40 r20'), 'r60')],
+    ['zones and brackets as recovery', '6 x 3 min @ Z5, 3 min Z1', times(6, 'w180 r180')],
+    ['off before the number', '10 x 1 min on, off 30 secs', times(10, 'w60 r30')],
+    ['a heading with the time below', 'Warm-up:\n10 minutes easy jog\n\nMain set:\n5 x 1 min hard, 1 min easy\n\nCool-down:\n10 minutes easy jog', `U600 ${times(5, 'w60 r60')} C600`],
+    ['a line ending in a colon states a sum', 'Then a continuous effort for 9 minutes:\n5 minutes hard / 1 minute easy\n2 minutes hard / 1 minute easy', 'w300 r60 w120 r60'],
+    ['"4 intervals" after repeat means rounds', 'Work hard for 4 minutes\nRecover for 3 minutes\nRepeat the cycle for a total of 4 intervals', times(4, 'w240 r180')],
+    ['between can come first', '3 rounds of the following. In between each round, take 2 minutes for recovery.\n1 min squats\n1 min lunges', times(3, 'w60 w60', 'r120')],
+    ['an EMOM length in a sentence', 'This EMOM lasts 12 minutes. Do 10 burpees each minute.', times(12, 'w60')],
+    ['a table by the minute', 'Minutes | Level | What to do |\n0 to 3 | Level 4 | Easy warm-up. |\n3 to 6 | Level 6 | Pick up the pace. |\n6 to 8 | Level 5 | Active recovery. |', 'U180 w180 r120'],
+  ])('knows that %s', (_, text, expected) => {
+    expect(short(text)).toBe(expected);
+    expect(parsePlan(text).confidence).toBe('sure');
+  });
+
+  it.each([
+    ['a sum that disagrees', 'Intervals (20 minutes)\n40 seconds work, 20 seconds rest\nRepeat 8 times'],
+    ['a count that got lost', '6 x 800m with 90 secs rest, 10 min run'],
+    ['a number it did not use', '5 min warm up\n30/30 x 10\nfinish on 37'],
+    ['the three-hour cap', '100 x 5 min hard 5 min easy'],
+    ['rest without a time', '1 min, 2 min, 3 min hard with equal recovery'],
+    ['a list that could end two ways', '30s squats, 30s lunges, 30s plank x 3'],
+    ['several workouts at once', 'Beginner: 30 seconds on, 30 seconds off x 8\nAdvanced: 45 seconds on, 15 seconds off x 8'],
+    ['a total that looks like an interval', 'A 4 minute workout with 8 rounds of 20 seconds hard and 10 seconds rest'],
+    ['nothing to read', 'hello there'],
+  ])('asks for a check on %s', (_, text) => {
+    const { confidence, problems } = parsePlan(text);
+    expect(confidence).toBe('check');
+    expect(problems.length).toBeGreaterThan(0);
   });
 
   it.each([

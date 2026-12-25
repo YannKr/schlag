@@ -296,12 +296,12 @@ function drums(s: SectionWriter, bar: number, part: Part, on: Layers): void {
   // The kick and the snare are the road; the engine room moves every phrase.
   const variant = part.variant + (bar >> 3);
   if (on.kick) {
-    s.pattern(bar, 'x...x...x...x...', kick, { tone: power ? 53 : 50, decay: power ? 0.075 : 0.095, hold: power ? 0.03 : 0.045 }, { gain: 0.92, human: 0 });
+    s.pattern(bar, 'x...x...x...x...', kick, { tone: power ? 50 : 48, decay: power ? 0.085 : 0.1, hold: power ? 0.03 : 0.045 }, { gain: 0.92, human: 0 });
     if (!power && bar % 2 === 1) s.at(bar, 14, kick, { tone: 50, decay: 0.06 }, { gain: 0.45, duck: 0.5 });
   }
   if (on.snare) {
     // The line that says soca, whatever else is going on.
-    s.pattern(bar, bar % 4 === 3 ? '...x..x....x..xo' : '...x..x....x..x.', snare, { tone: 235, decay: power ? 0.03 : 0.045, body: 0.8, bright: 1500 }, { gain: 0.52, human: 0.05, reverb: 0.08 });
+    s.pattern(bar, bar % 4 === 3 ? '...x..x....x..xo' : '...x..x....x..x.', snare, { tone: 235, decay: power ? 0.03 : 0.045, body: 0.5, bright: 1500 }, { gain: 0.52, human: 0.05, reverb: 0.08 });
     s.pattern(bar, '-.-.-.-.-.-.-.--', snare, { tone: 250, decay: 0.02, body: 0.2, bright: 2600 }, { gain: 0.2, human: 0.35 });
   }
   if (on.clap) s.pattern(bar, '....x.......x...', clap, { decay: 0.035, body: 0.1, spread: 0.7 }, { gain: 0.36, human: 0.05, reverb: 0.12 });
@@ -339,15 +339,15 @@ function fill(s: SectionWriter, bar: number, part: Part, kind: number): void {
 
 function bassline(s: SectionWriter, bar: number, part: Part, level: number): void {
   const degree = of(part.move, bar);
-  const root = fold(of(part.chords, bar).root, 31);
-  const next = fold(of(part.chords, bar + 1).root, 31);
+  const root = fold(of(part.chords, bar).root, 29);
+  const next = fold(of(part.chords, bar + 1).root, 29);
   const half = (bar % 2) * 16;
   for (const [at, over, length] of part.line) {
     if (at < half || at >= half + 16) continue;
     // The last note of the second bar walks into the next chord.
     const note = at >= 30 ? next + (next > root ? -2 : 2) : root + degreeNote(part.key, degree + over) - degreeNote(part.key, degree);
     s.at(bar, at - half, bass, {
-      note, dur: length * s.step * 0.86, cutoff: part.power ? 420 : 320, env: part.power ? 2200 : 1600, decay: 0.07, drive: 1.6, sub: 0.85, wave: part.scene === 'lime' ? 'square' : 'saw',
+      note, dur: length * s.step * 0.86, cutoff: 280, env: part.power ? 2400 : 1800, decay: 0.06, drive: 1.6, sub: 0.85, wave: part.scene === 'lime' ? 'square' : 'saw',
     }, { gain: (over === 7 ? 0.5 : 0.6) * level });
   }
 }
@@ -432,8 +432,8 @@ function reply(s: SectionWriter, bar: number, part: Part, level: number): void {
   const steps = [2, 5, 7, 8, 10, 11, 13, 14].filter((step) => tune.every((note) => step >= note.step + Math.min(note.length, 3) || step < note.step - 1));
   steps.slice(0, 4).forEach((step, i) => {
     const { notes } = of(part.chords, bar);
-    const note = fold(notes[(i + part.variant) % notes.length], 53);
-    s.at(bar, step, brass, { note: [note], dur: s.step * 0.9 }, { gain: 0.27 * level, pan: -0.3, reverb: 0.15 });
+    const note = fold(notes[(i + part.variant) % notes.length], 57);
+    s.at(bar, step, brass, { note: [note], dur: s.step * 0.9 }, { gain: 0.22 * level, pan: -0.3, reverb: 0.15 });
   });
 }
 

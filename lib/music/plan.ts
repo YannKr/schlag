@@ -46,11 +46,11 @@ export interface ParsedPlan {
 // ---------------------------------------------------------------- lines and blocks
 
 const TIME_UNIT = String.raw`(\d+(?:\.\d+)?|\d{1,2}:\d{2}) *-? *(${UNIT})?`;
-const HAS_TIME = new RegExp(`\\d *-? *${UNIT}\\b|\\d *[/:] *\\d`);
+const HAS_TIME = new RegExp(`(?:^| ):\\d\\d|\\d+ (?:on|off|work|rest)\\b|\\b(?:rest|off) \\d|\\d *-? *${UNIT}\\b|\\d *[/:] *\\d`);
 const HAS_COUNT = new RegExp(`\\d+ *(?:x\\b|(?:${ROUND_WORD}|${PART_WORD})\\b)|\\bx *\\d|\\b${ROUND_WORD}: *\\d`);
 /** Advice around a plan. Its times are examples, not intervals. */
 const ADVICE =
-  /\b(?:you can|you may|you should|should|if you|if it|aim|make sure|recommend|take you|takes?|taking|will|e\.g|for example|such as|may|might|modify|option|optional|once you|hold|halfway|features?|per week|calories|increase your|for each|for every|depending|no need|instead|build up|designed|ideal|perfect|try to|remember|tip|note|instructions|average|around)\b/;
+  /\b(?:you can|you may|you should|should|if you|if it|aim|make sure|recommend|take you|takes|taking|will|e\.g|for example|such as|may|might|modify|option|optional|once you|hold|halfway|features?|per week|calories|increase your|for each|for every|depending|no need|instead|build up|designed|ideal|perfect|try to|remember|tip|note|instructions|average|around)\b/;
 const SECTION = /\b(?:main|sets?|workout|intervals|interval training|training|circuit|block|part|section|finisher|core|session|routine|drills|hiit)\b/;
 /** "20-Minute HIIT Workout" on top of a list: the sum of what follows. */
 const TITLE_TOTAL = new RegExp(`(?:^|\\b)${TIME_UNIT}[ -]+(?:[\\w-]+ ){0,6}?(?:workout|routine|session|class|emom)\\b|\\b(?:workout|routine|session|total time|total|duration)\\b *[:-] *${TIME_UNIT}$`);
@@ -70,7 +70,9 @@ function splitLines(text: string): Line[] {
   const lines: Line[] = [];
   let gap = 1;
   for (const raw of text.split('\n')) {
-    const line = raw.replace(/[ |]+$/, '').replace(/^[ |]+/, '');
+    let line = raw.replace(/[ |]+$/, '').replace(/^[ |]+/, '');
+    // Table columns without a unit are levels and speeds.
+    if (HAS_TIME.test(line)) line = line.replace(/\| *\d[\d. -]*(?=\||$)/g, '').replace(/[ |]+$/, '');
     if (line === '') {
       gap = raw.includes('|') ? gap : 2;
       continue;
@@ -89,13 +91,20 @@ function splitLines(text: string): Line[] {
 
 /** "Warm-up (5 min)", "Cool down 3:00", "Intervals (20 minutes):". */
 function readHeading(line: string): Heading | null {
-  const text = line.replace(/[: ]+$/, '');
+  const text = line.replace(/[: ]+$/, '').replace(/\b(circuit|block|set|part|section|round|station|workout) \d+\b/, '$1');
   const match =
     new RegExp(`^(?:the )?([^\\d]{2,60}?)[ :(|-]*(?:${TIME_UNIT})?[ )]*$`).exec(text) ??
     new RegExp(`^()${TIME_UNIT} ([a-z -]{4,30})$`).exec(text);
   if (!match) return null;
-  const title = (match[1] || match[4] || '').trim();
+  // "5 sets" is a count, "warm up 5" can only be minutes.
+  const isBare = match[2] !== undefined && !match[3] && !match[2].includes(':');
+  if (isBare && !WARM.test(text) && !COOL.test(text)) return null;
+  const title = (match[1] || match[4] || '').trim().replace(/[,-]+$/, '');
   const seconds = match[2] ? toSeconds(match[2], match[3]) : null;
+  // "Then a continuous run for 20 minutes:" is the sum of the lines under it.
+  if (seconds !== null && line.endsWith(':') && !line.includes('(') && !WARM.test(title) && !COOL.test(title) && !REST.test(title)) {
+    return { kind: 'main', seconds, title: title.split(' ').slice(-4).join(' ') };
+  }
   if (title.split(' ').length > 6 || /[.,;]/.test(title)) return null;
   const ends = WARM.test(title) || COOL.test(title);
   if (ends) return title.split(' ').length <= 3 ? { kind: COOL.test(title) ? 'cooldown' : 'warmup', seconds, title } : null;
@@ -149,6 +158,15 @@ function readLines(lines: Line[], ctx: Context): Clause[] {
       clauses.push({ tokens: [], gap, then: false, colon: false, heading });
       continue;
     }
+    const cells = new RegExp(`^([^|\\d]+)\\| *${TIME_UNIT} *\\| *${TIME_UNIT}(?: *- *\\d+ *(${UNIT}))?$`).exec(line.text);
+    if (cells?.[3] && (cells[5] ?? cells[6])) {
+      // A table row with two lengths. The head of the table says which is the rest.
+      const isKnown = lines.some(({ text }) => /\b(?:work|on|effort)\b.*\|.*\b(?:rest|off|recovery)\b/.test(text));
+      if (!isKnown) doubt(ctx, 'Read the second time in each table row as the rest. Is that right?');
+      const pair = [makeSeg(toSeconds(cells[2], cells[3]), cells[1].trim(), 'work'), makeSeg(toSeconds(cells[4], cells[5] ?? cells[6]), 'rest', 'rest')];
+      clauses.push({ tokens: [{ t: 'sub', nodes: pair }], gap, then: false, colon: false });
+      continue;
+    }
     const labelled = readLabelled(line.text);
     if (labelled) {
       clauses.push({ tokens: [{ t: 'sub', nodes: [labelled] }], gap, then: false, colon: false });
@@ -177,12 +195,17 @@ function readLines(lines: Line[], ctx: Context): Clause[] {
         clauses.push({ tokens: [], gap: part, then: false, colon: false, again });
       } else if (isList && !HAS_TIME.test(sentence) && !HAS_COUNT.test(sentence) && !/\brepeat\b/.test(sentence)) {
         // No time and no count: worth keeping only when it could be a name.
+        if (/\d/.test(sentence) && !ctx.byReps) doubt(ctx, `Not sure about the number in "${sentence.trim().slice(0, 40)}".`);
         if (i > 0 && sentence.split(' ').length <= 4) add(sentence, part);
         else continue;
-      } else if (ADVICE.test(sentence) && !starts && sentence.split(' ').length > 7) {
+      } else if (ADVICE.test(sentence) && !HAS_COUNT.test(sentence) && !starts && sentence.split(' ').length > 7) {
         for (const time of sentence.matchAll(new RegExp(`(\\d+(?:\\.\\d+)?) *-? *(${UNIT})\\b`, 'g'))) ctx.claims.add(toSeconds(time[1], time[2]));
       } else {
+        const known = clauses.length;
         add(sentence, part);
+        if (sentence.split(' ').length > 16 && /\b(?:a|an|the|you|your|is|are|this|that|which|it)\b/.test(sentence) && clauses.slice(known).some(({ tokens }) => tokens.some(({ t }) => t === 'dur' || t === 'pair'))) {
+          doubt(ctx, `Read the times out of a long sentence: "${sentence.trim().slice(0, 40)}..."`);
+        }
       }
       part = 0;
     }
@@ -265,10 +288,13 @@ function readClock(lines: Line[], ctx: Context): Node[] | null {
 
 /** A row can hold a list of its own: "alternate 1 min hard, 1 min easy". */
 function readRow(words: string, seconds: number, ctx: Context): Node {
-  if (HAS_TIME.test(words) && /\b(?:alternat\w+|x|rounds|repeat\w*)\b/.test(words)) {
-    const quiet: Context = { ...ctx, notes: new Set(), problems: new Set(), claims: new Set() };
+  if (HAS_TIME.test(words)) {
+    const quiet: Context = { ...ctx, notes: new Set(), problems: new Set(), claims: new Set(), counts: new Set() };
     const inner = buildTree(new Reader(words, quiet).clauses(), quiet);
-    if (Math.abs(lengthOf(inner) - seconds) <= 1) return group(1, inner);
+    const times = seconds / Math.max(1, lengthOf(inner));
+    const [only] = inner;
+    if (inner.length === 1 && only.t === 'seg' && times === 1) return only;
+    if (Number.isInteger(times) && (times === 1 || inner.length > 1 || only.t === 'group')) return group(times, inner);
     doubt(ctx, `The list inside "${words.slice(0, 40)}" doesn't add up to ${spoken(seconds)}.`);
   }
   return makeSeg(seconds, words.replace(/[^a-z' -]/g, ' ').replace(/\s+/g, ' ').trim());
@@ -462,6 +488,17 @@ function lengthsOf(nodes: Node[], out: Set<number>): Set<number> {
   return out;
 }
 
+/** All numbers of repeats, and of exercises in a round. */
+function countsOf(nodes: Node[], out: Set<number>): Set<number> {
+  out.add(nodes.filter((node) => node.t !== 'seg' || node.kind === 'work').length);
+  for (const node of nodes) {
+    if (node.t !== 'group') continue;
+    out.add(node.count);
+    countsOf(node.items, out);
+  }
+  return out;
+}
+
 /** Compare every length the text states with what was built. */
 function checkClaims(nodes: Node[], segments: Seg[], ctx: Context): void {
   const known = lengthsOf(nodes, new Set());
@@ -469,18 +506,26 @@ function checkClaims(nodes: Node[], segments: Seg[], ctx: Context): void {
   const inner = sumOf(segments.filter((seg) => isMain(seg)));
   known.add(whole).add(inner);
   for (const claim of ctx.claims) {
-    if (claim > 0 && ![...known].some((length) => Math.abs(length - claim) <= Math.max(1, claim * 0.05))) {
+    if (claim > 0 && ![...known].some((length) => Math.abs(length - claim) <= (claim >= 300 ? claim * 0.05 : 1))) {
       doubt(ctx, `The text mentions ${spoken(claim)}, which doesn't match anything in this plan.`);
       break;
     }
   }
+  if (ctx.isEqual) doubt(ctx, 'It asks for a rest as long as the work. Write those rests as times.');
+  const parts = countsOf(nodes, new Set([segments.filter((seg) => seg.kind === 'work').length]));
+  const lost = [...ctx.counts].find((count) => !parts.has(count));
+  if (lost !== undefined) doubt(ctx, `The text says ${lost} times, rounds or parts, but nothing here repeats ${lost} times.`);
   if (ctx.stated > 0 && ![whole, inner].some((length) => Math.abs(length - ctx.stated) <= ctx.stated * 0.05)) {
     doubt(ctx, `The text says ${spoken(ctx.stated)}, but this plan is ${spoken(whole)}.`);
   }
 }
 
+/** Signs of more than one workout: two of the same family. */
+const LEVELS = [/\b(?:beginners?|intermediate|advanced)\b/g, /\bweek \d+/g, /\bday \d+/g, /\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\b/g, /\boption (?:\d|[a-c]\b)/g];
+
 /** What makes a plan look wrong whatever the text said. */
-function checkShape(segments: Seg[], ctx: Context): void {
+function checkShape(segments: Seg[], text: string, ctx: Context): void {
+  if (LEVELS.some((family) => new Set(text.match(family)).size > 1)) doubt(ctx, 'This looks like several versions of a workout. Paste just one.');
   if (segments.length === 0) {
     doubt(ctx, 'No times found. Try something like "5 min warm up, 8 x 40/20, 5 min cool down".');
   } else if (!segments.some((seg) => seg.kind === 'work')) {
@@ -501,6 +546,16 @@ function tidy(nodes: Node[], ctx: Context): Node[] {
       doubt(ctx, 'No length given for the EMOM, so it runs 10 rounds.');
     }
   }
+  // "A 4 minute workout of 8 rounds of 20/10": a sum that slipped through.
+  for (const [i, node] of nodes.entries()) {
+    if (node.t === 'name' || !isMain(node)) continue;
+    if (node.t !== 'seg' || node.kind !== 'work' || node.seconds < 120) break;
+    const after = nodes.slice(i + 1).filter((other) => other.t !== 'name' && isMain(other));
+    const times = lengthOf(after) / node.seconds;
+    if (Math.abs(times - 1) > 0.02 || (after.length < 2 && after[0]?.t !== 'group')) break;
+    doubt(ctx, `Took the ${spoken(node.seconds)} as the length of what follows, not as an interval of its own.`);
+    return tidy(nodes.filter((other) => other !== node), ctx);
+  }
   // A title such as "Workout two: 20/40s" above the 20/40s themselves.
   const [title] = nodes;
   const same = (node: Node): boolean => node.t === 'group' && node.count > 1 && lengthOf(node.items) === lengthOf([title]);
@@ -518,8 +573,10 @@ function readText(raw: string, ctx: Context): { segments: Seg[]; style: StyleId 
 
   ctx.byReps = /\bamrap\b|\be\d*mom\b|\b(?:each|every) minute\b/.test(joined);
 
+  ctx.isEqual = /\b(?:equal|same|matching) (?:amounts? of )?(?:\w+ )?(?:rest|recovery|time)\b|\bhalf (?:the|that) (?:time|work)\b|\brest as needed\b/.test(joined);
+
   const tree = readClock(lines, ctx) ?? readMinutes(lines, ctx) ?? buildTree(readLines(lines, ctx), ctx);
-  const nodes = tidy(shareTimes(tree), ctx);
+  const nodes = tidy(shareTimes(tree, ctx), ctx);
   markEnds(nodes, ctx);
 
   const names = nodes.filter((node): node is Name => node.t === 'name');
@@ -556,14 +613,14 @@ function readText(raw: string, ctx: Context): { segments: Seg[]; style: StyleId 
   }
   if (budget.cut || ctx.total > MAX_CLASS_SECONDS) doubt(ctx, 'A class can be at most 3 hours; the rest was cut off.');
   checkClaims(nodes, segments, ctx);
-  checkShape(segments, ctx);
+  checkShape(segments, clean(raw), ctx);
   return { segments, style: taken.style };
 }
 
 /** Read a class plan written in plain words. Never throws. */
 export function parsePlan(text: string): ParsedPlan {
   const ctx: Context = {
-    notes: new Set(), problems: new Set(), styleProblems: new Set(), total: 0, stated: 0, classType: '', byReps: false, claims: new Set(),
+    notes: new Set(), problems: new Set(), styleProblems: new Set(), total: 0, stated: 0, classType: '', byReps: false, isEqual: false, claims: new Set(), counts: new Set(),
   };
   const raw = typeof text === 'string' ? text : '';
   let segments: Seg[] = [];
