@@ -9,6 +9,8 @@ import { Alert, Platform, StyleSheet } from 'react-native';
 import { getTimerSession, clearTimerSession, getSequences, requestPersistentStorage, setStorageErrorHandler } from '@/lib/storage';
 import { registerServiceWorker } from '@/lib/registerServiceWorker';
 import { cancelScheduledNotifications } from '@/lib/notifications';
+import { useSequenceStore } from '@/stores/sequenceStore';
+import { useSessionStore } from '@/stores/sessionStore';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { SpeechEngine } from '@/lib/audio/speechEngine';
 
@@ -26,6 +28,8 @@ export default function RootLayout() {
   });
 
   const settingsLoaded = useSettingsStore((s) => s.isLoaded);
+  const sequencesLoaded = useSequenceStore((s) => s.isLoaded);
+  const sessionsLoaded = useSessionStore((s) => s.isLoaded);
   const selectedVoiceId = useSettingsStore((s) => s.settings.selectedVoiceId);
 
   useEffect(() => {
@@ -64,12 +68,14 @@ export default function RootLayout() {
     });
   }, []);
 
-  // Hydrate global settings on cold start so prewarm and other launch-time
-  // logic can read them. Idempotent — per-tab loadFromStorage calls remain
-  // for safety but become no-ops after this runs.
+  // Load everything that is stored before the first screen renders. Any
+  // screen can be the first one (a reload, a link, a restored workout), and
+  // one that rendered earlier would see an empty library and history. Runs
+  // after the storage error handler above is set, so unreadable data is
+  // reported.
   useEffect(() => {
-    if (!useSettingsStore.getState().isLoaded) {
-      useSettingsStore.getState().loadFromStorage();
+    for (const store of [useSettingsStore, useSequenceStore, useSessionStore]) {
+      if (!store.getState().isLoaded) store.getState().loadFromStorage();
     }
   }, []);
 
@@ -120,7 +126,7 @@ export default function RootLayout() {
     }, 100);
   }, [fontsLoaded, router]);
 
-  if (!fontsLoaded) {
+  if (!fontsLoaded || !settingsLoaded || !sequencesLoaded || !sessionsLoaded) {
     return null;
   }
 

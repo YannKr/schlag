@@ -102,6 +102,15 @@ function persist(sessions: WorkoutSession[]): WorkoutSession[] {
   return sessions;
 }
 
+/**
+ * Read storage if nothing has yet. Every save writes the whole list, so a
+ * change made to a list that was never loaded would replace what is stored.
+ * Call this first in every action that saves.
+ */
+function ensureLoaded(get: () => SessionStore): void {
+  if (!get().isLoaded) get().loadFromStorage();
+}
+
 /** Deep-clone an object by round-tripping through JSON. */
 function deepClone<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj)) as T;
@@ -208,6 +217,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   startSession: (sequence) => {
+    ensureLoaded(get);
     const id = uuidv4();
     const timestamp = now();
 
@@ -238,6 +248,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   updateSession: (sessionId, updates) => {
+    ensureLoaded(get);
     set((state) => {
       const sessions = state.sessions.map((s) =>
         s.id === sessionId
@@ -249,6 +260,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   completeSession: (sessionId, data) => {
+    ensureLoaded(get);
     set((state) => {
       const sessions = state.sessions.map((s) =>
         s.id === sessionId
@@ -266,6 +278,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   stopSession: (sessionId, data) => {
+    ensureLoaded(get);
     set((state) => {
       const sessions = state.sessions.map((s) =>
         s.id === sessionId
@@ -287,6 +300,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   addPause: (sessionId) => {
+    ensureLoaded(get);
     set((state) => {
       const sessions = state.sessions.map((s) => {
         if (s.id !== sessionId) return s;
@@ -307,6 +321,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   },
 
   recordResume: (sessionId) => {
+    ensureLoaded(get);
     set((state) => {
       const sessions = state.sessions.map((s) => {
         if (s.id !== sessionId) return s;
@@ -331,6 +346,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   importSessions: (data) => {
+    ensureLoaded(get);
     const state = get();
     const existingIds = new Set(state.sessions.map((s) => s.id));
 
@@ -375,6 +391,7 @@ export const useSessionStore = create<SessionStore>((set, get) => ({
   // -------------------------------------------------------------------------
 
   deleteSession: (sessionId) => {
+    ensureLoaded(get);
     set((state) => {
       const sessions = state.sessions.map((s) =>
         s.id === sessionId

@@ -74,6 +74,9 @@ jest.mock('@/lib/storage', () => {
 });
 
 import RootLayout from '@/app/_layout';
+import { useSequenceStore } from '@/stores/sequenceStore';
+import { useSessionStore } from '@/stores/sessionStore';
+import { useSettingsStore } from '@/stores/settingsStore';
 
 // ---------------------------------------------------------------------------
 // Tests
@@ -107,5 +110,20 @@ describe('root layout launch', () => {
     });
 
     expect(mockCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('loads the library, the history and the settings before any screen shows', () => {
+    const stores = [useSequenceStore, useSessionStore, useSettingsStore];
+    useSequenceStore.setState({ isLoaded: false });
+    useSessionStore.setState({ isLoaded: false });
+    useSettingsStore.setState({ isLoaded: false });
+
+    let tree: ReturnType<typeof renderer.create>;
+    act(() => {
+      tree = renderer.create(<RootLayout />);
+    });
+
+    expect(stores.map((store) => store.getState().isLoaded)).toEqual([true, true, true]);
+    expect(tree!.toJSON()).not.toBeNull();
   });
 });

@@ -278,7 +278,7 @@ describe('SequenceStore', () => {
   describe('updateSequence', () => {
     it('updates the correct sequence by id', () => {
       const seq = makeSequence({ id: 'upd-1', name: 'Original' });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().updateSequence('upd-1', { name: 'Renamed' });
 
@@ -289,7 +289,7 @@ describe('SequenceStore', () => {
 
     it('sets updated_at to the current timestamp', () => {
       const seq = makeSequence({ id: 'upd-2', updated_at: '2024-01-01T00:00:00.000Z' });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       const before = new Date().toISOString();
       useSequenceStore.getState().updateSequence('upd-2', { name: 'Changed' });
@@ -303,7 +303,7 @@ describe('SequenceStore', () => {
     it('does not mutate other sequences', () => {
       const seq1 = makeSequence({ id: 's1', name: 'Keep' });
       const seq2 = makeSequence({ id: 's2', name: 'Change' });
-      useSequenceStore.setState({ sequences: [seq1, seq2] });
+      useSequenceStore.setState({ sequences: [seq1, seq2], isLoaded: true });
 
       useSequenceStore.getState().updateSequence('s2', { name: 'Changed' });
 
@@ -314,7 +314,7 @@ describe('SequenceStore', () => {
 
     it('persists after update', () => {
       const seq = makeSequence({ id: 'upd-3' });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().updateSequence('upd-3', { description: 'Updated desc' });
 
@@ -326,7 +326,7 @@ describe('SequenceStore', () => {
     it('removes the correct sequence by id', () => {
       const seq1 = makeSequence({ id: 'del-1', name: 'Keep' });
       const seq2 = makeSequence({ id: 'del-2', name: 'Delete Me' });
-      useSequenceStore.setState({ sequences: [seq1, seq2] });
+      useSequenceStore.setState({ sequences: [seq1, seq2], isLoaded: true });
 
       useSequenceStore.getState().deleteSequence('del-2');
 
@@ -337,7 +337,7 @@ describe('SequenceStore', () => {
 
     it('persists after deletion', () => {
       const seq = makeSequence({ id: 'del-3' });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().deleteSequence('del-3');
 
@@ -346,7 +346,7 @@ describe('SequenceStore', () => {
 
     it('handles deleting non-existent id gracefully', () => {
       const seq = makeSequence({ id: 'existing' });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().deleteSequence('non-existent');
 
@@ -361,7 +361,7 @@ describe('SequenceStore', () => {
         name: 'Leg Day',
         intervals: [makeInterval({ id: 'int-1', name: 'Squats' })],
       });
-      useSequenceStore.setState({ sequences: [original] });
+      useSequenceStore.setState({ sequences: [original], isLoaded: true });
 
       const duplicate = useSequenceStore.getState().duplicateSequence('orig-1');
 
@@ -378,7 +378,7 @@ describe('SequenceStore', () => {
           makeInterval({ id: 'int-b', name: 'B' }),
         ],
       });
-      useSequenceStore.setState({ sequences: [original] });
+      useSequenceStore.setState({ sequences: [original], isLoaded: true });
 
       const duplicate = useSequenceStore.getState().duplicateSequence('orig-2');
 
@@ -395,7 +395,7 @@ describe('SequenceStore', () => {
         id: 'orig-3',
         last_used_at: '2025-06-01T00:00:00.000Z',
       });
-      useSequenceStore.setState({ sequences: [original] });
+      useSequenceStore.setState({ sequences: [original], isLoaded: true });
 
       const duplicate = useSequenceStore.getState().duplicateSequence('orig-3');
 
@@ -404,7 +404,7 @@ describe('SequenceStore', () => {
 
     it('adds the duplicate to the store and persists', () => {
       const original = makeSequence({ id: 'orig-4' });
-      useSequenceStore.setState({ sequences: [original] });
+      useSequenceStore.setState({ sequences: [original], isLoaded: true });
 
       useSequenceStore.getState().duplicateSequence('orig-4');
 
@@ -414,7 +414,7 @@ describe('SequenceStore', () => {
     });
 
     it('throws when duplicating a non-existent sequence', () => {
-      useSequenceStore.setState({ sequences: [] });
+      useSequenceStore.setState({ sequences: [], isLoaded: true });
 
       expect(() => {
         useSequenceStore.getState().duplicateSequence('non-existent');
@@ -425,7 +425,7 @@ describe('SequenceStore', () => {
   describe('getSequenceById', () => {
     it('returns the correct sequence', () => {
       const seq = makeSequence({ id: 'find-1', name: 'Found It' });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       const result = useSequenceStore.getState().getSequenceById('find-1');
 
@@ -434,7 +434,7 @@ describe('SequenceStore', () => {
     });
 
     it('returns undefined for a non-existent id', () => {
-      useSequenceStore.setState({ sequences: [] });
+      useSequenceStore.setState({ sequences: [], isLoaded: true });
 
       const result = useSequenceStore.getState().getSequenceById('missing');
 
@@ -468,7 +468,7 @@ describe('SequenceStore', () => {
 
     it('assigns new UUID to sequences with duplicate IDs', () => {
       const existing = makeSequence({ id: 'dup-id', name: 'Existing' });
-      useSequenceStore.setState({ sequences: [existing] });
+      useSequenceStore.setState({ sequences: [existing], isLoaded: true });
 
       const incoming = makeSequence({ id: 'dup-id', name: 'Incoming' });
 
@@ -549,7 +549,7 @@ describe('SequenceStore', () => {
     it('returns a JSON string of all sequences', () => {
       const seq1 = makeSequence({ id: 'exp-1', name: 'Export A' });
       const seq2 = makeSequence({ id: 'exp-2', name: 'Export B' });
-      useSequenceStore.setState({ sequences: [seq1, seq2] });
+      useSequenceStore.setState({ sequences: [seq1, seq2], isLoaded: true });
 
       const json = useSequenceStore.getState().exportSequences();
       const parsed = JSON.parse(json);
@@ -561,7 +561,7 @@ describe('SequenceStore', () => {
     });
 
     it('returns empty array JSON when no sequences exist', () => {
-      useSequenceStore.setState({ sequences: [] });
+      useSequenceStore.setState({ sequences: [], isLoaded: true });
 
       const json = useSequenceStore.getState().exportSequences();
 
@@ -683,7 +683,7 @@ describe('SequenceStore', () => {
         id: 'int-seq-1',
         intervals: [makeInterval({ id: 'existing', name: 'Existing' })],
       });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       const newInterval = makeInterval({ id: 'new-int', name: 'New' });
       useSequenceStore.getState().addInterval('int-seq-1', newInterval);
@@ -701,7 +701,7 @@ describe('SequenceStore', () => {
           makeInterval({ id: 'c', name: 'C' }),
         ],
       });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       const newInterval = makeInterval({ id: 'b', name: 'B' });
       useSequenceStore.getState().addInterval('int-seq-2', newInterval, 0);
@@ -722,7 +722,7 @@ describe('SequenceStore', () => {
           makeInterval({ id: 'ui-1', name: 'Original', duration_seconds: 30 }),
         ],
       });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().updateInterval('upd-int-seq', 'ui-1', {
         name: 'Updated',
@@ -744,7 +744,7 @@ describe('SequenceStore', () => {
           makeInterval({ id: 'di-2', name: 'Remove' }),
         ],
       });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().deleteInterval('del-int-seq', 'di-2');
 
@@ -764,7 +764,7 @@ describe('SequenceStore', () => {
           makeInterval({ id: 'r-3', name: 'C' }),
         ],
       });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       // Move 'A' (index 0) to index 2
       useSequenceStore.getState().reorderIntervals('reorder-seq', 0, 2);
@@ -783,7 +783,7 @@ describe('SequenceStore', () => {
           makeInterval({ id: 'ro-2', name: 'B' }),
         ],
       });
-      useSequenceStore.setState({ sequences: [seq] });
+      useSequenceStore.setState({ sequences: [seq], isLoaded: true });
 
       useSequenceStore.getState().reorderIntervals('reorder-oob', -1, 5);
 
@@ -1052,7 +1052,7 @@ describe('SessionStore', () => {
 
     it('assigns new UUID to sessions with duplicate IDs', () => {
       const existing = makeSession({ id: 'dup-session', status: 'completed' });
-      useSessionStore.setState({ sessions: [existing] });
+      useSessionStore.setState({ sessions: [existing], isLoaded: true });
 
       const incoming = makeSession({ id: 'dup-session', status: 'stopped' });
 
@@ -1166,5 +1166,70 @@ describe('SessionStore', () => {
       expect(imported.updated_at >= before).toBe(true);
       expect(imported.updated_at <= after).toBe(true);
     });
+  });
+});
+
+// ============================================================================
+
+/**
+ * Every save writes the whole list. These start as the app does after a
+ * reload: data in storage, nothing loaded yet. No action may lose any of it.
+ */
+describe('an action before anything was loaded', () => {
+  const kept = [makeSequence({ id: 'a', intervals: [makeInterval({ id: 'a1' }), makeInterval({ id: 'a2' })] }), makeSequence({ id: 'b' }), makeSequence({ id: 'c' })];
+  const past = [makeSession({ id: 'one' }), makeSession({ id: 'two' })];
+
+  beforeEach(() => {
+    storageMock.__reset();
+    storageMock.saveSequences(kept);
+    storageMock.saveSessions(past);
+    useSequenceStore.setState({ sequences: [], isLoaded: false });
+    useSessionStore.setState({ sessions: [], isLoaded: false });
+    useSettingsStore.setState(INITIAL_SETTINGS_STATE);
+    jest.clearAllMocks();
+  });
+
+  const library = () => useSequenceStore.getState();
+  const sequenceActions: [string, () => void, string[]][] = [
+    ['addSequence', () => library().addSequence(makeSequence({ id: 'new' })), ['a', 'b', 'c', 'new']],
+    ['updateSequence', () => library().updateSequence('a', { name: 'Renamed' }), ['a', 'b', 'c']],
+    ['deleteSequence', () => library().deleteSequence('a'), ['b', 'c']],
+    ['duplicateSequence', () => library().duplicateSequence('a'), ['a', 'b', 'c', expect.any(String)]],
+    ['addInterval', () => library().addInterval('a', makeInterval()), ['a', 'b', 'c']],
+    ['updateInterval', () => library().updateInterval('a', 'a1', { name: 'X' }), ['a', 'b', 'c']],
+    ['deleteInterval', () => library().deleteInterval('a', 'a1'), ['a', 'b', 'c']],
+    ['reorderIntervals', () => library().reorderIntervals('a', 0, 1), ['a', 'b', 'c']],
+    ['importSequences', () => library().importSequences([makeSequence({ id: 'new' })]), ['a', 'b', 'c', 'new']],
+  ];
+
+  it.each(sequenceActions)('%s keeps the stored library', (_, act, ids) => {
+    act();
+    expect(storageMock.getSequences().map((s: Sequence) => s.id)).toEqual(ids);
+  });
+
+  const log = () => useSessionStore.getState();
+  const totals = { intervals_completed: 1, rounds_completed: 1, total_active_seconds: 1, total_rest_seconds: 0 };
+  const sessionActions: [string, () => void, string[]][] = [
+    ['startSession', () => log().startSession(kept[0]), [expect.any(String), 'one', 'two']],
+    ['updateSession', () => log().updateSession('one', { rounds_completed: 2 }), ['one', 'two']],
+    ['completeSession', () => log().completeSession('one', totals), ['one', 'two']],
+    ['stopSession', () => log().stopSession('one', { ...totals, stopped_at_interval: 0, stopped_at_round: 1 }), ['one', 'two']],
+    ['addPause', () => log().addPause('one'), ['one', 'two']],
+    ['recordResume', () => log().recordResume('one'), ['one', 'two']],
+    ['importSessions', () => log().importSessions([makeSession({ id: 'new' })]), ['one', 'two', 'new']],
+    ['deleteSession', () => log().deleteSession('one'), ['one', 'two']],
+  ];
+
+  it.each(sessionActions)('%s keeps the stored history', (_, act, ids) => {
+    act();
+    expect(storageMock.getSessions().map((s: WorkoutSession) => s.id)).toEqual(ids);
+  });
+
+  it('updateSetting keeps the other settings', () => {
+    storageMock.saveSettings({ ...INITIAL_SETTINGS_STATE.settings, getReadySeconds: 10 });
+
+    useSettingsStore.getState().updateSetting('beepsEnabled', false);
+
+    expect(storageMock.getSettings()).toMatchObject({ beepsEnabled: false, getReadySeconds: 10 });
   });
 });
