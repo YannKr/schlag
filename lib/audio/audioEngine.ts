@@ -260,6 +260,7 @@ export class AudioEngine {
       if (!context) return;
       this.music = createMusicPlayer({
         context,
+        destination: this.toneGenerator.getMusicInput() ?? undefined,
         prepareSkips: true,
         onError: (message) => console.warn('[AudioEngine] Music:', message),
       });

@@ -488,6 +488,7 @@ export const house: Style<HouseSong> = {
     },
     reverb: { seconds: 1.9, gain: 1.25 },
     glue: 0.5,
+    level: -6.7,
     push: 0.3,
     eq: [{ type: 'highshelf', frequency: 5000, gainDb: 2.5 }],
   },

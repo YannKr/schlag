@@ -8,12 +8,12 @@
 
 import {
   TAU, clamp, decay, drive, eq, fadeEnds, filter, hz, mixInto, noise, normalize, osc, shape, stack, stereo,
-  type Stereo,
+  type Rng, type Stereo,
 } from '../dsp';
 import { acid, bass, clap, cymbal, downlifter, fm, hat, impact, pad, perc, riser, sub, tom, vox } from '../instruments';
 import { defineInstrument } from '../render';
 import {
-  degreeNote, fold, melodyBar, progression, transpose,
+  degreeNote, develop, fold, melodyBar, progression, transpose,
   type Chord, type Key, type Melody, type MelodyNote, type Phrase, type SectionWriter, type SongContext, type Style,
 } from '../style';
 
@@ -95,6 +95,29 @@ function readLine(text: string): MelodyNote[] {
   return notes;
 }
 
+/**
+ * A riff that comes back: the first half stays, one or two notes near the end
+ * move, and every other time a hole is filled or a note jumps an octave.
+ */
+function developRiff(rng: Rng, text: string, round: number): string {
+  if (round === 0) return text;
+  const marks = [...(text.length < 24 ? text + text : text)];
+  const move = (at: number, by: number): void => {
+    marks[at] = DEGREES[clamp(DEGREES.indexOf(marks[at]) + by, 3, DEGREES.length - 1)];
+  };
+  const late = marks.flatMap((mark, at) => (at >= marks.length / 2 && DEGREES.includes(mark) ? [at] : []));
+  move(late[late.length - 1], [2, -2, 1, 4, -1][round % 5]);
+  move(rng.pick(late.slice(0, -1)), rng.pick([1, 2, -1, -2]));
+  if (round % 2 === 0) {
+    const holes = marks.flatMap((mark, at) => (at >= marks.length / 2 && mark === '.' && at % 2 === 0 ? [at] : []));
+    if (holes.length > 0) marks[rng.pick(holes)] = marks[0] === '.' ? '7' : marks[0];
+  } else {
+    const at = rng.pick(late);
+    move(at, DEGREES.indexOf(marks[at]) > 9 ? -7 : 7);
+  }
+  return marks.join('');
+}
+
 const readTune = (tune: Tune): Melody => ({ bars: 8, notes: readLine(tune.bars.join('')) });
 
 const of = <T,>(list: readonly T[], index: number): T => list[((index % list.length) + list.length) % list.length];
@@ -148,7 +171,9 @@ function writeSong({ rng, workCount }: SongContext): TechnoSong {
   const pool = rng.shuffle<SceneId>(isMelodic ? ['arp', 'acid', 'rave', 'pulse'] : ['acid', 'dub', 'rave', 'arp']);
   const themeOrder = rng.pick(ORDERS);
   const themeVoice = rng.int(0, 2);
+  const firstVariant = rng.int(0, 4);
   let other = 0;
+  let returns = 0;
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
     const isLast = i === workCount - 1;
@@ -158,18 +183,25 @@ function writeSong({ rng, workCount }: SongContext): TechnoSong {
     const tune = isTheme ? tunes[0] : tunes[1 + (other % (tunes.length - 1))];
     const move = isMelodic ? tune.move : scene === 'arp' ? [0, 0, 5, 5] : scene === 'dub' ? [0, 0, 0, 3] : [0];
     const riff = isTheme ? riffs[0] : riffs[1 + (other % (riffs.length - 1))];
+    // How often this tune and this riff have been here before. Each return is
+    // developed a little further; the last theme comes home.
+    const back = isTheme && !isLast ? returns++ : 0;
+    const round = isTheme ? back : Math.floor(other / (tunes.length - 1));
+    const riffRound = isTheme ? back : Math.floor(other / (riffs.length - 1));
     if (!isTheme) other++;
+    const line = [...own.pick(LINES)];
+    for (let k = 0; k < Math.min(3, round); k++) line[own.int(1, 7) * 2 - (k % 2)] = own.pick([0, 7, null, 6, 9, 4]);
     return {
       scene,
       key: partKey,
       chords: progression(partKey, move, scene === 'dub' ? 'seventh' : scene === 'rave' ? 'triad' : 'add9', 55, 76),
-      melody: readTune(tune),
-      riffs: [riff, of(riffs, i * 3 + 5)],
+      melody: develop(own.fork('develop'), readTune(tune), round, tune.move),
+      riffs: [developRiff(own.fork('riff'), riff, riffRound), of(riffs, i * 3 + 5)],
       move,
       isTheme,
-      variant: own.int(0, 2),
-      order: isTheme ? themeOrder : own.pick(ORDERS),
-      line: [...own.pick(LINES)],
+      variant: isTheme ? round : firstVariant + other,
+      order: isTheme ? of(ORDERS, ORDERS.indexOf(themeOrder) + (round >> 1)) : of(ORDERS, firstVariant + (other >> 2)),
+      line,
       voice: isTheme ? themeVoice : (themeVoice + 1 + (other % 2)) % 3,
       low: scene === 'acid' || scene === 'pulse' || scene === 'dub' ? 'rumble' : i % 2 === 0 ? 'roll' : 'rumble',
     };
@@ -338,7 +370,7 @@ function drums(s: SectionWriter, bar: number, part: Part, on: Layers): void {
   const turn = variant + Math.floor(bar / 8);
   if (on.kick) s.pattern(bar, 'x...x...x...x...', clubKick, { tone: part.low === 'rumble' ? 47 : 50 }, { bus: 'kick', gain: 0.95, human: 0, duck: 1 });
   if (on.clap) {
-    s.pattern(bar, '....x.......x...', clap, { decay: 0.09 + variant * 0.03, body: 0.15, tone: 1300 + 300 * variant }, { gain: 0.36, human: 0.04, reverb: 0.24 });
+    s.pattern(bar, '....x.......x...', clap, { decay: 0.09 + (variant % 3) * 0.03, body: 0.15, tone: 1300 + 300 * (variant % 3) }, { gain: 0.36, human: 0.04, reverb: 0.24 });
     if (bar % 4 === 3) s.at(bar, 15, clap, { decay: 0.04, body: 0 }, { gain: 0.16, reverb: 0.3 });
   }
   if (on.hats) {
@@ -381,7 +413,7 @@ function lowEnd(s: SectionWriter, bar: number, part: Part, level: number, open: 
   for (let step = 0; step < 16; step++) {
     if (step % 4 === 0) continue;
     const turns = bar % 4 === 3 && step >= 14;
-    const up = part.variant === 1 && step % 8 === 7 ? 12 : part.variant === 2 && step % 8 === 3 ? 12 : 0;
+    const up = part.variant % 3 === 1 && step % 8 === 7 ? 12 : part.variant % 3 === 2 && step % 8 === 3 ? 12 : 0;
     s.at(bar, step, bass, {
       note: turns ? next : root + up, dur: s.step * 0.82, cutoff, env: 1300, decay: 0.05, drive: 2, q: 1.8, sub: up ? 0.35 : 0.85,
     }, { gain: (step % 4 === 2 ? 0.66 : 0.54) * (up ? 0.8 : 1) * level });
@@ -459,7 +491,7 @@ function chords(s: SectionWriter, bar: number, part: Part, level: number, open: 
   if (part.scene === 'dub') {
     s.pattern(bar, of(['..x.............', '......x.........', '...x......x.....'], part.variant + (bar % 4 === 3 ? 1 : 0)), raveStab, { note: notes, dur: s.step * 1.4, cutoff: opened(open, 500, 2800) }, { gain: 0.5 * level, reverb: 0.4, echo: 0.6 });
   } else if (part.scene === 'rave') {
-    const rhythm = of(['x..x..x...x..x..', 'x.x..x....x.x...', '..x..x.x..x..x..'], part.variant);
+    const rhythm = of(['x..x..x...x..x..', 'x.x..x....x.x...', '..x..x.x..x..x..', 'x...x..x..x.x...', '..x..x..x.x...x.'], part.variant);
     [...rhythm].forEach((mark, step) => {
       if (mark !== 'x') return;
       // The whole chord moves as one, the way a sampler plays it.
@@ -495,7 +527,7 @@ function turnaround(s: SectionWriter, bar: number, kind: number): void {
 function writeWork(s: SectionWriter, part: Part, song: TechnoSong): void {
   const full = s.section.isLastWork && s.workCount > 1;
   hit(s, full ? 1.15 : 1);
-  s.echo({ beats: part.variant === 1 ? 0.5 : 0.75, feedback: 0.45 });
+  s.echo({ beats: part.variant % 3 === 1 ? 0.5 : 0.75, feedback: 0.45 });
   const total = s.bars;
   const phrases = s.phrases();
   const writeBar = (phrase: Phrase, bar: number): void => {
@@ -674,6 +706,7 @@ export const techno: Style<TechnoSong> = {
     reverb: { seconds: 2.6, damp: 4200 },
     echo: { feedback: 0.45 },
     glue: 0.45,
+    level: -8.6,
     push: 2,
     eq: [{ type: 'highshelf', frequency: 3500, gainDb: 3 }],
   },

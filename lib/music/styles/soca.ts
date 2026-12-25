@@ -14,7 +14,7 @@ import type { TempoRange } from '../grid';
 import { bass, clap, cymbal, hat, kick, pad, perc, piano, pluck, snare, stab, sub, tom, vox, type Vowel } from '../instruments';
 import { defineInstrument } from '../render';
 import {
-  buildUp, degreeNote, dropHit, fold, melodyBar, noteOver, progression, transpose,
+  buildUp, degreeNote, develop, dropHit, fold, melodyBar, noteOver, progression, transpose,
   type Chord, type Key, type Melody, type MelodyNote, type Phrase, type SectionWriter, type SongContext, type Style,
 } from '../style';
 
@@ -237,6 +237,10 @@ function writeHook(rng: SongContext['rng'], index: number): Melody {
   return { bars: 8, notes };
 }
 
+/** The same chords with the middle two swapped, every third time round. */
+const turned = (move: readonly number[], round: number): readonly number[] =>
+  round % 3 === 2 ? [move[0], move[2], move[1], move[3]] : move;
+
 function writeSong({ rng, grid, workCount }: SongContext): SocaSong {
   const power = (grid.sections[0]?.bpm ?? 120) > 140;
   const key: Key = { root: 60 + rng.int(-5, 5), scale: 'major' };
@@ -246,23 +250,26 @@ function writeSong({ rng, grid, workCount }: SongContext): SocaSong {
   const moves = rng.shuffle(MOVES);
   const theme = writeHook(rng.fork('theme'), hookOrder[0]);
   let fresh = 0;
+  let returns = 0;
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
     const isLast = i === workCount - 1;
     const isTheme = i === 0 || isLast || i % 4 === 3;
     if (!isTheme) fresh++;
+    // Each return is developed a little further; the last one comes home.
+    const round = isTheme && !isLast ? returns++ : 0;
     const taste = isTheme ? rng.fork('taste') : own;
     const partKey = transpose(key, isTheme ? (isLast && workCount > 1 ? 2 : 0) : own.pick([0, 5, -2, 3]));
-    const move = isTheme ? moves[0] : of(moves, 1 + ((fresh - 1) % (moves.length - 1)));
+    const move = isTheme ? turned(moves[0], round) : of(moves, 1 + ((fresh - 1) % (moves.length - 1)));
     return {
       scene: isTheme ? themeScene : of(others, fresh - 1),
       power,
       key: partKey,
       move,
       chords: progression(partKey, move, taste.pick(['triad', 'add9', 'triad']), 57, 76),
-      hook: isTheme ? theme : writeHook(own.fork('hook'), of(hookOrder, 1 + ((fresh - 1) % (HOOKS.length - 1)))),
+      hook: isTheme ? develop(own.fork('develop'), theme, round, move) : writeHook(own.fork('hook'), of(hookOrder, 1 + ((fresh - 1) % (HOOKS.length - 1)))),
       isTheme,
-      variant: taste.int(0, 11),
+      variant: taste.int(0, 11) + round,
       line: taste.pick(LINES[power ? 'power' : 'groovy']),
       shout: taste.pick<readonly [Vowel, Vowel]>([['e', 'i'], ['o', 'o'], ['a', 'i'], ['o', 'u']]),
       second: {
@@ -572,6 +579,7 @@ export const soca: Style<SocaSong> = {
     },
     reverb: { seconds: 1.5 },
     glue: 0.6,
+    level: -7.7,
     push: 1.5,
     eq: [{ type: 'highshelf', frequency: 6500, gainDb: 5 }],
   },

@@ -101,7 +101,7 @@ function stroke(kind: 'kick' | 'snare' | 'hat' | 'open' | 'ride' | 'high' | 'low
       const t = i / sampleRate;
       phase += (tone * (1 + 0.9 * decay(t, 0.008) + 0.2 * decay(t, 0.05))) / sampleRate;
       shell += (tone * 2.35) / sampleRate;
-      const y = Math.sin(TAU * phase) * decay(t, 0.075) * 1.2 + 0.3 * Math.sin(TAU * shell) * decay(t, 0.03);
+      const y = Math.sin(TAU * phase) * decay(t, 0.075) * 1.2 + (t < 0.2 ? 0.3 * Math.sin(TAU * shell) * decay(t, 0.03) : 0);
       sound.left[i] = y;
       sound.right[i] = y;
     }
@@ -131,7 +131,8 @@ function stroke(kind: 'kick' | 'snare' | 'hat' | 'open' | 'ride' | 'high' | 'low
     const skin = stereo(0.25, sampleRate);
     for (const [ratio, level, tau] of [[1, 1, 0.055], [1.59, 0.55, 0.035], [2.14, 0.4, 0.028], [2.92, 0.25, 0.018]]) {
       const start = rng() * 0.4;
-      for (let i = 0; i < skin.left.length; i++) {
+      const end = Math.min(skin.left.length, Math.round(tau * 7 * sampleRate));
+      for (let i = 0; i < end; i++) {
         const t = i / sampleRate;
         const y = Math.sin(TAU * (tone * ratio * (t + 0.004 * (1 - decay(t, 0.01))) + start)) * level * decay(t, tau);
         skin.left[i] += y;
@@ -200,12 +201,13 @@ function recordBreak(id: BreakId, sampleRate: number): Stereo {
       put(stroke(part, v, b, sampleRate, rng), step * LOOP_STEP + late, MIC[part] * v ** 1.35, pan);
     });
   }
-  // Two laps through the room; the second one has the tail of the first.
+  // The end of the loop goes through the room first, so the lap that counts
+  // starts with its tail.
   const room = new Reverb({ seconds: b.room, damp: 6500, size: 0.45, predelay: 0.003, lowCut: 160 }, sampleRate);
   let wet: Stereo = dry;
-  for (let lap = 0; lap < 2; lap++) {
+  for (const from of [Math.max(0, frames - Math.round(b.room * sampleRate)), 0]) {
     wet = { left: dry.left.slice(), right: dry.right.slice() };
-    for (let at = 0; at < frames; at += 256) {
+    for (let at = from; at < frames; at += 256) {
       const n = Math.min(256, frames - at);
       room.process(wet.left.subarray(at, at + n), wet.right.subarray(at, at + n), n);
     }
@@ -546,7 +548,7 @@ const BASSLINES: readonly (readonly Note[])[] = [
 
 /** Stab riffs in semitones, as a sampler plays them: call, then answer. */
 const RIFFS: readonly (readonly [readonly Note[], readonly Note[]])[] = [
-  [[[0, 2, 0], [3, 2, 0], [6, 3, 3], [10, 2, 0], [12, 4, -2]], [[0, 2, 0], [3, 2, 0], [6, 2, 3], [8, 3, 5], [11, 2, 3], [14, 2, -2]]],
+  [[[0, 2, 0], [3, 2, 0], [6, 3, 3], [10, 2, 0], [12, 4, 5]], [[0, 2, 0], [3, 2, 0], [6, 2, 3], [8, 3, 5], [11, 2, 3], [14, 2, -2]]],
   [[[0, 5, 0], [6, 5, 0], [12, 2, 0], [14, 2, 3]], [[0, 5, 5], [6, 2, 5], [8, 2, 3], [10, 5, -2]]],
   [[[2, 2, 0], [5, 2, 0], [8, 2, 3], [11, 2, 0], [14, 2, 5]], [[2, 2, 3], [5, 2, 0], [8, 7, -2]]],
   [[[0, 1, 0], [2, 1, 0], [3, 2, 0], [6, 2, 3], [8, 6, 0]], [[0, 1, -4], [2, 1, -4], [3, 2, -4], [6, 2, -2], [10, 2, -2], [12, 4, 0]]],
@@ -909,6 +911,7 @@ export const jungle: Style<JungleSong> = {
     reverb: { seconds: 1.6, damp: 4200 },
     echo: { beats: 0.75, feedback: 0.5, lowCut: 500, highCut: 3200 },
     glue: 0.55,
+    level: -6.5,
     push: 0.5,
   },
   song: writeSong,

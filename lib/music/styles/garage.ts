@@ -15,7 +15,7 @@ import {
 } from '../instruments';
 import { defineInstrument } from '../render';
 import {
-  buildUp, chord, degreeNote, dropHit, fold, melodyBar, noteOver, voiceLead,
+  buildUp, chord, degreeNote, develop, dropHit, fold, melodyBar, noteOver, voiceLead,
   type Chord, type Key, type Melody, type MelodyNote, type Phrase, type SectionWriter, type SongContext, type Style,
 } from '../style';
 
@@ -239,6 +239,10 @@ function writeHook(rng: SongContext['rng'], index: number): Melody {
   return { bars: 8, notes };
 }
 
+/** The same chords with the middle two swapped, every third time round. */
+const turned = (move: readonly number[], round: number): readonly number[] =>
+  round % 3 === 2 ? [move[0], move[2], move[1], move[3]] : move;
+
 function writeSong({ rng, workCount }: SongContext): GarageSong {
   const key: Key = { root: 60 + rng.int(-5, 5), scale: rng.pick(['minor', 'minor', 'dorian']) };
   const themeScene = rng.pick<SceneId>(['skip', 'velvet', 'roller', 'skip', 'wobble']);
@@ -248,6 +252,7 @@ function writeSong({ rng, workCount }: SongContext): GarageSong {
   const theme = writeHook(rng.fork('theme'), hookOrder[0]);
   const swing = rng.range(0.27, 0.36);
   let fresh = 0;
+  let returns = 0;
 
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
@@ -255,11 +260,13 @@ function writeSong({ rng, workCount }: SongContext): GarageSong {
     const isTheme = i === 0 || isLast || i % 4 === 3;
     const scene = isTheme ? themeScene : of(others, fresh);
     if (!isTheme) fresh++;
-    const move = isTheme ? moves[0] : of(moves, 1 + ((fresh - 1) % (moves.length - 1)));
+    // Each return is developed a little further; the last one comes home.
+    const round = isTheme && !isLast ? returns++ : 0;
+    const move = isTheme ? turned(moves[0], round) : of(moves, 1 + ((fresh - 1) % (moves.length - 1)));
     const shift = isTheme ? (isLast && workCount > 1 ? 2 : 0) : own.pick([0, 5, -2, 3]);
     // The sixth chord only works in plain minor.
     const partKey: Key = { root: key.root + shift, scale: move.includes(5) ? 'minor' : key.scale };
-    // The theme sounds the same each time, whatever part it is in.
+    // The theme keeps its voice and bass; what is around them moves on.
     const taste = isTheme ? rng.fork('taste') : own;
     const next = of(others, fresh + 1);
     return {
@@ -267,9 +274,9 @@ function writeSong({ rng, workCount }: SongContext): GarageSong {
       key: partKey,
       move,
       chords: voicing(partKey, move, scene === 'bump' ? 'seventh' : 'ninth'),
-      hook: isTheme ? theme : writeHook(own.fork('hook'), of(hookOrder, 1 + ((fresh - 1) % (HOOKS.length - 1)))),
+      hook: isTheme ? develop(own.fork('develop'), theme, round, move) : writeHook(own.fork('hook'), of(hookOrder, 1 + ((fresh - 1) % (HOOKS.length - 1)))),
       isTheme,
-      variant: taste.int(0, 11),
+      variant: taste.int(0, 11) + round,
       swing: isFour(scene) ? swing * 0.85 : swing,
       line: taste.pick(LINES[isFour(scene) ? 'four' : 'step']),
       syllables: taste.pick(SYLLABLES),
@@ -574,6 +581,7 @@ export const garage: Style<GarageSong> = {
     },
     reverb: { seconds: 1.5 },
     glue: 0.5,
+    level: -5.5,
     push: 1,
     eq: [{ type: 'highshelf', frequency: 6500, gainDb: 2 }, { type: 'peak', frequency: 3500, gainDb: 2, q: 0.7 }],
   },

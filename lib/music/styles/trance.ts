@@ -104,7 +104,7 @@ const CALLS: readonly Cell[] = [
   [[0, 6, 0], [6, 2, 1], [8, 4, 2], [12, 4, 1]],
   [[0, 2, 0], [2, 1, 0], [3, 3, 2], [6, 2, 1], [8, 2, 0], [10, 1, 0], [11, 3, -1], [14, 2, 1]],
   [[0, 3, 2], [3, 3, 1], [6, 4, 0], [10, 2, 1], [12, 4, 2]],
-  [[0, 4, 0], [4, 2, -1], [6, 4, 0], [10, 2, 2], [12, 2, 1], [14, 2, 0]],
+  [[0, 4, 0], [4, 2, -1], [6, 4, 0], [10, 2, 1], [12, 2, 2], [14, 2, 4]],
   [[0, 3, 0], [3, 3, 4], [6, 3, 2], [9, 3, 1], [12, 4, 0]],
   [[0, 8, 0], [8, 3, 2], [11, 3, 4], [14, 2, 2]],
   [[0, 2, 4], [2, 2, 2], [4, 3, 0], [8, 2, 4], [10, 2, 2], [12, 3, 0]],
@@ -272,12 +272,22 @@ function writeSong({ rng, workCount }: SongContext): TranceSong {
     return { tune, bars: harmonise(at, move, tune, own.pick([[3, 7], [1, 3, 5, 7], [2, 7]])), shift: register(at, tune, 77) };
   };
 
+  let returns = 0;
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
     const isLast = i === workCount - 1;
     const isTheme = i === 0 || isLast || i % 4 === 3;
     const partKey = transpose(key, isTheme ? (isLast && workCount > 1 ? lift : 0) : own.pick([0, 0, -2, 3, 5]));
-    const cells = isTheme ? themeCells : { ...writeCells(own), call: calls[i % calls.length] };
+    // The call is what people remember, so a returning theme keeps it and gets
+    // new answers and endings. The last one comes home as it was.
+    const round = isTheme && !isLast ? returns++ : 0;
+    const cells = !isTheme ? { ...writeCells(own), call: calls[i % calls.length] }
+      : round === 0 ? themeCells : {
+        call: themeCells.call,
+        reply: round % 2 ? themeCells.reply : own.pick(REPLIES),
+        turn: of(TURNS, TURNS.indexOf(themeCells.turn) + round),
+        close: of(CLOSES, CLOSES.indexOf(themeCells.close) + Math.floor(round / 3)),
+      };
     return {
       scene: isTheme ? 'anthem' : of(scenes, i),
       flavour,
@@ -617,6 +627,7 @@ export const trance: Style<TranceSong> = {
     },
     reverb: { seconds: 2.6, damp: 6000 },
     glue: 0.6,
+    level: -10.7,
     push: 2.5,
   },
   song: writeSong,

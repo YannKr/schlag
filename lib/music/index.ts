@@ -31,7 +31,9 @@ export function getStyle(id: StyleId): Style {
 export function createTrackWith(style: Style, plan: ClassPlan, options: Omit<TrackOptions, 'style'>): Track {
   const { seed, sampleRate = 44100, countdown = false, from = 0 } = options;
   // Empty segments have no music, so grid and plan keep the same rows.
-  const segments = plan.segments.filter((segment) => Number.isFinite(segment.seconds) && segment.seconds > 0);
+  const segments = plan.segments
+    .filter((segment) => Number.isFinite(segment.seconds) && segment.seconds > 0)
+    .map((segment) => (Number.isFinite(segment.intensity) ? segment : { ...segment, intensity: 0.6 }));
   const rng = createRng(`${style.id}/${seed}`);
   const range = typeof style.bpm === 'function' ? style.bpm(rng.fork('tempo')) : style.bpm;
   const grid = buildGrid({ ...plan, segments }, range);

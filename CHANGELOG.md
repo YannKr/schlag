@@ -1,5 +1,16 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Class music (web).** Type a class plan ("45 min spin, 8 x 40/20, hill"), pick one of ten styles and get a new track, written in code, whose drops land on every work interval. Save it as an MP3 with a play log. No samples and no recordings. The engine is in `lib/music`; see its README and `STYLES.md`.
+- **Music in a workout (web).** Off by default. It follows the timer through pause, resume and skip, and gives way to beeps and voice.
+- When a class plan can be read in more than one way the app says so, and every interval can be edited.
+- Tests that fail when a style plays a listed famous riff, repeats a work section, or misses the start of one (`musicOriginality`, `musicLong`, `e2e/music.spec.ts`).
+
+### Changed
+- **Web: beeps and music share a last stage that rounds off peaks over full scale.** Beeps alone never reach it.
+
 ## [0.3.4.0] - 2026-12-04
 
 ### Changed

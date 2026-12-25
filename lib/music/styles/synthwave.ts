@@ -209,12 +209,22 @@ function writeSong({ rng, workCount }: SongContext): SynthwaveSong {
     return { tune, bars: harmonise(at, move, tune, own.pick([[3, 7], [1, 3, 7], [3, 5]]), 53, 74), shift: register(at, tune, 76) };
   };
 
+  let returns = 0;
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
     const isLast = i === workCount - 1;
     const isTheme = i === 0 || isLast || i % 4 === 3;
     const partKey = transpose(key, isTheme ? (isLast && workCount > 1 ? lift : 0) : own.pick([0, 0, -2, 3, 5]));
-    const cells = isTheme ? themeCells : { ...writeCells(own), call: of(calls, i) };
+    // The call is what people remember, so a returning theme keeps it and gets
+    // new answers and endings. The last one comes home as it was.
+    const round = isTheme && !isLast ? returns++ : 0;
+    const cells = !isTheme ? { ...writeCells(own), call: of(calls, i) }
+      : round === 0 ? themeCells : {
+        call: themeCells.call,
+        reply: round % 2 ? themeCells.reply : own.pick(REPLIES),
+        turn: of(TURNS, TURNS.indexOf(themeCells.turn) + round),
+        close: of(CLOSES, CLOSES.indexOf(themeCells.close) + Math.floor(round / 3)),
+      };
     return {
       scene: isTheme ? themeScene : of(scenes, i),
       key: partKey,
@@ -522,6 +532,7 @@ export const synthwave: Style<SynthwaveSong> = {
     },
     reverb: { seconds: 2.4, damp: 5200 },
     glue: 0.6,
+    level: -11.8,
     push: 2.5,
   },
   song: writeSong,

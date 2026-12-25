@@ -135,6 +135,8 @@ export interface ExportHandle {
 export interface MusicPlayerOptions {
   /** Use this context instead of making one. It is not closed on dispose. */
   context?: AudioContext;
+  /** Where the music goes. The speakers of the context when left out. */
+  destination?: AudioNode;
   /** Keep the start of the next section ready, for a skip. */
   prepareSkips?: boolean;
   createWorker?: () => Worker;
@@ -193,7 +195,7 @@ export class MusicPlayer {
     this.voiceDuck = ctx.createGain();
     this.beepDuck.connect(this.voiceDuck);
     this.voiceDuck.connect(this.bus);
-    this.bus.connect(ctx.destination);
+    this.bus.connect(options.destination ?? ctx.destination);
 
     this.worker = (options.createWorker ?? createMusicWorker)();
     this.worker.onmessage = (event: MessageEvent<FromWorker>) => this.receive(event.data);

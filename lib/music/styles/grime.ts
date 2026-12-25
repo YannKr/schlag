@@ -13,7 +13,7 @@ import {
 import { clap, cymbal, hat, kick, pad, perc, snare, sub, tom } from '../instruments';
 import { defineInstrument } from '../render';
 import {
-  buildUp, degreeNote, dropHit, fold, melodyBar, transpose,
+  buildUp, degreeNote, develop, dropHit, fold, melodyBar, transpose,
   type Key, type Melody, type MelodyNote, type Phrase, type SectionWriter, type SongContext, type Style,
 } from '../style';
 
@@ -251,23 +251,29 @@ function writeSong({ rng, workCount }: SongContext): GrimeSong {
   const moves = rng.shuffle(MOVES);
   const theme = writeHook(rng.fork('theme'), hookOrder[0]);
   let fresh = 0;
+  let returns = 0;
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
     const isLast = i === workCount - 1;
     const isTheme = i === 0 || isLast || i % 4 === 3;
     if (!isTheme) fresh++;
+    // Each return is developed a little further; the last one comes home.
+    const round = isTheme && !isLast ? returns++ : 0;
     const taste = isTheme ? rng.fork('taste') : own;
-    const [first, second] = taste.shuffle(LINES);
+    // The first side is the theme's own; the switch goes somewhere new.
+    const [first, ...sides] = taste.shuffle(LINES);
+    const second = of(sides, round);
     const beat = taste.int(0, BEATS.length - 1);
+    const move = isTheme ? moves[0] : of(moves, 1 + ((fresh - 1) % (moves.length - 1)));
     return {
       scene: isTheme ? themeScene : of(others, fresh - 1),
       key: transpose(key, isTheme ? (isLast && workCount > 1 ? 1 : 0) : own.pick([0, 0, -2, 3, 5])),
-      move: isTheme ? moves[0] : of(moves, 1 + ((fresh - 1) % (moves.length - 1))),
-      hook: isTheme ? theme : writeHook(own.fork('hook'), of(hookOrder, 1 + ((fresh - 1) % (HOOKS.length - 1)))),
+      move,
+      hook: isTheme ? develop(own.fork('develop'), theme, round, move) : writeHook(own.fork('hook'), of(hookOrder, 1 + ((fresh - 1) % (HOOKS.length - 1)))),
       isTheme,
-      variant: taste.int(0, 11),
+      variant: taste.int(0, 11) + round,
       lines: [first, second],
-      beats: [beat, beat + taste.int(1, BEATS.length - 1)],
+      beats: [beat, beat + 1 + ((taste.int(0, BEATS.length - 2) + round) % (BEATS.length - 1))],
       second: {
         scene: of(others, fresh + 1),
         hook: writeHook(own.fork('second'), of(hookOrder, fresh + 3)),
@@ -568,6 +574,7 @@ export const grime: Style<GrimeSong> = {
     },
     reverb: { seconds: 1.6, damp: 6500 },
     glue: 0.5,
+    level: -9.1,
     push: 0.5,
     eq: [{ type: 'highshelf', frequency: 6500, gainDb: 4 }, { type: 'peak', frequency: 3500, gainDb: 2.5, q: 0.7 }],
   },

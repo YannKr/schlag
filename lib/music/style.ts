@@ -403,6 +403,67 @@ export function makeMelody(rng: Rng, options: MelodyOptions = {}): Melody {
   return { bars: 8, notes: bars.flatMap((notes, bar) => notes.map((note) => ({ ...note, step: note.step + bar * 16 }))) };
 }
 
+/** The nearest of a chord's three notes, all in scale degrees. */
+function nearChord(degree: number, chordDegree: number): number {
+  const above = (((degree - chordDegree) % 7) + 7) % 7;
+  return degree + [0, -1, 0, -1, 0, -1, 1][above];
+}
+
+/**
+ * A tune that comes back, played as a band would the next time round. The call
+ * and the last note stay, so everybody knows it; the answer finds a new way
+ * out, and in turn the tune gets passing notes, moves its second call by an
+ * octave, or answers from another octave. `round` counts the returns: 0 is the
+ * tune as written. `move` is the chord degree of each bar, so what changes
+ * still fits the harmony. Eight bars and seven-note scales only.
+ */
+export function develop(rng: Rng, melody: Melody, round: number, move: readonly number[]): Melody {
+  if (round <= 0) return melody;
+  const barOf = (note: MelodyNote): number => Math.floor(note.step / 16);
+  const fit = (note: MelodyNote, degree: number): number =>
+    note.step % 4 === 0 || note.length >= 3 ? nearChord(degree, move[barOf(note) % move.length]) : degree;
+  const mean = melody.notes.reduce((sum, note) => sum + note.degree, 0) / Math.max(1, melody.notes.length);
+
+  let notes = melody.notes.map((note) => ({ ...note }));
+  const target = (index: number): number => {
+    const tone = [4, 2, 7, 0, 5][index % 5];
+    return tone + 7 * Math.round((mean - tone) / 7);
+  };
+  // Walk from the note before to a new resting place.
+  const newTail = (bar: number, count: number, goal: number): void => {
+    const phrase = notes.filter((note) => barOf(note) === bar || barOf(note) === bar - 1);
+    const tail = phrase.slice(-Math.min(count, phrase.length - 1));
+    const start = phrase[phrase.length - tail.length - 1]?.degree ?? goal;
+    tail.forEach((note, i) => {
+      note.degree = fit(note, Math.round(start + ((goal - start) * (i + 1)) / tail.length));
+    });
+  };
+  newTail(3, 2 + ((round + Math.floor(round / 4)) % 3), target(round));
+  newTail(6, 2, target(round + 1 + Math.floor(round / 5)) + 1);
+
+  /** Move two bars an octave if they stay where a tune can be sung. */
+  const jump = (from: number): boolean => {
+    const own = notes.filter((note) => barOf(note) === from || barOf(note) === from + 1);
+    const degrees = own.map((note) => note.degree);
+    const by = Math.max(...degrees) <= 6 ? 7 : Math.min(...degrees) >= 4 ? -7 : 0;
+    for (const note of own) note.degree += by;
+    return by !== 0;
+  };
+  const way = round % 4;
+  if (way === 1 || (way === 3 && !jump(4)) || (way === 0 && !jump(2))) {
+    // Long notes walk into the next one.
+    notes = notes.flatMap((note, i) => {
+      const next = notes[i + 1];
+      const gap = next ? next.step - note.step : 0;
+      if (gap < 4 || note.length < 3 || barOf(note) % 4 === 0 || rng.chance(0.25)) return [note];
+      const step = next.degree - note.degree;
+      const between = note.degree + (Math.abs(step) > 1 ? Math.round(step / 2) : step >= 0 ? 1 : -1);
+      return [{ ...note, length: Math.min(note.length, gap - 2) }, { step: next.step - 2, length: 2, degree: between, level: 0.75 }];
+    });
+  }
+  return { bars: melody.bars, notes };
+}
+
 /** The notes of one bar (wrapping), with `step` counted from that bar. */
 export function melodyBar(melody: Melody, bar: number): MelodyNote[] {
   const from = (bar % melody.bars) * 16;

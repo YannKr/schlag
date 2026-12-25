@@ -124,6 +124,11 @@ export interface MixSettings {
   glue: number;
   /** Extra dB into the soft clipper: denser and rougher. */
   push: number;
+  /**
+   * Usual gain of the whole mix in dB, for the first moments of a track. After
+   * that every section is measured, so this only has to be within a decibel.
+   */
+  level: number;
   /** Tone of the whole track. */
   eq: EqBand[];
 }
@@ -135,6 +140,7 @@ export interface MixInput {
   echo?: Partial<MixSettings['echo']>;
   glue?: number;
   push?: number;
+  level?: number;
   eq?: EqBand[];
 }
 
@@ -158,6 +164,7 @@ export function resolveMix(input: MixInput = {}): MixSettings {
     echo: { beats: 0.75, feedback: 0.42, lowCut: 450, highCut: 4800, gain: 0.8, ...input.echo },
     glue: input.glue ?? 0.5,
     push: input.push ?? 0,
+    level: input.level ?? -8,
     eq: input.eq ?? [],
   };
 }
@@ -312,7 +319,9 @@ class Mixer {
   begin(score: Score, from: number, clearTails = false): void {
     this.score = score;
     this.nextEvent = 0;
-    while (this.nextEvent < score.events.length && score.events[this.nextEvent].time < from - 1e-6) this.nextEvent++;
+    // By frame, as `from` is one: an event between two frames belongs to the later section.
+    const first = Math.round(from * this.sampleRate);
+    while (this.nextEvent < score.events.length && Math.round(score.events[this.nextEvent].time * this.sampleRate) < first) this.nextEvent++;
     this.echo.set({ ...this.settings.echo, ...score.echo }, score.section.bpm);
     if (clearTails) {
       this.voices = this.voices.filter((voice) => BUSES[voice.bus] === 'voice');
@@ -489,8 +498,6 @@ class Mixer {
 
 // ---------------------------------------------------------------- master
 
-/** Loudness of a work section going into the master chain, LUFS. */
-const WORK_LOUDNESS = -12;
 /** Linear up to here, then rounds off to full scale. */
 const CLIP_KNEE = 0.7;
 
@@ -510,7 +517,7 @@ class Master {
     this.sideCut = new Eq({ type: 'highpass', frequency: 130 }, sampleRate);
     this.detector = new Eq({ type: 'highpass', frequency: 110 }, sampleRate);
     this.tone = settings.eq.map((band) => new Eq(band, sampleRate));
-    this.limiter = new Limiter(db(-1.12), sampleRate);
+    this.limiter = new Limiter(db(-1.28), sampleRate);
     this.push = db(settings.push);
   }
 
@@ -578,9 +585,18 @@ export interface RendererOptions {
   cacheBytes?: number;
 }
 
+/** Loudness of a work section in the finished track, LUFS. */
+const WORK_LOUDNESS = -12.2;
 /** Loudness is measured at a low rate: it only has to be right to a decibel. */
 const METER_RATE = 16000;
 const METER_SECONDS = 2.4;
+const SILENCE = block();
+/**
+ * Measuring takes longer than making the first sound. So a track starts at its
+ * style's usual level, and after this many seconds glides to the measured one.
+ */
+const MEASURE_AFTER = 1;
+const GLIDE_SECONDS = 1.5;
 
 /** Streams a whole track, one section at a time. */
 export class Renderer {
@@ -591,7 +607,10 @@ export class Renderer {
   private readonly levels = new Map<number, number>();
   private readonly scores = new Map<number, Score>();
   private index = -1;
-  private level = 1;
+  private level: number;
+  private readonly measureAt: number;
+  private readonly glide: number;
+  private measured = false;
   /** Next frame the mixer will make, and the next one the caller gets. */
   private at: number;
   private outAt: number;
@@ -605,6 +624,8 @@ export class Renderer {
     this.starts = grid.sections.map((section) => Math.round(section.startSec * sampleRate));
     this.mixer = new Mixer(sampleRate, mix, cacheBytes / 8);
     this.master = new Master(sampleRate, mix);
+    this.level = db(mix.level);
+    this.glide = 1 - Math.exp((-3 * BLOCK) / (GLIDE_SECONDS * sampleRate));
     this.outAt = clamp(Math.round(from * sampleRate), 0, this.totalFrames);
 
     // Start a little early so tails and the compressor have settled.
@@ -614,6 +635,7 @@ export class Renderer {
     const first = Math.max(0, this.sectionAt(early));
     this.at = section ? this.starts[first] + Math.floor((early - this.starts[first]) / BLOCK) * BLOCK : 0;
     this.skip = this.outAt - this.at + this.master.latency;
+    this.measureAt = this.outAt + Math.round(MEASURE_AFTER * sampleRate);
   }
 
   private sectionAt(frame: number): number {
@@ -634,8 +656,9 @@ export class Renderer {
 
   /**
    * Gain that brings a section to the common loudness, so a sparse scene and
-   * a dense one feel equally loud. Sections between work take the gain of the
-   * work ahead: the contrast a style writes is the contrast that is heard.
+   * a dense one, and one style and another, feel equally loud. Sections
+   * between work take the gain of the work ahead: the contrast a style writes
+   * is the contrast that is heard.
    */
   private levelOf(index: number): number {
     const { sections } = this.options.grid;
@@ -645,31 +668,60 @@ export class Renderer {
     let level = this.levels.get(from);
     if (level === undefined) {
       const section = sections[from];
-      const length = section.endSec - section.startSec;
-      const score = this.scoreOf(from);
-      const mixer = new Mixer(METER_RATE, this.options.mix, 4e6);
-      let loudest = -70;
-      for (const share of length > 3 * METER_SECONDS ? [0, 0.55] : [0]) {
-        const beat = 60 / section.bpm;
-        const start = section.startSec + Math.floor((share * length) / (4 * beat)) * 4 * beat;
-        const meter = new LoudnessMeter(METER_RATE);
-        mixer.begin({ ...score, events: score.events.filter((event) => event.bus !== 'voice') }, start);
-        let frame = Math.round(start * METER_RATE);
-        const stop = Math.round(Math.min(section.endSec, start + METER_SECONDS) * METER_RATE);
-        while (frame < stop) {
-          const frames = Math.min(BLOCK, stop - frame);
-          mixer.render(frame, frames);
-          meter.push(mixer.mix.left, mixer.mix.right, frames);
-          frame += frames;
-        }
-        loudest = Math.max(loudest, meter.integrated());
-      }
       // Without a work section there is nothing to match, so play it lower.
       const target = WORK_LOUDNESS - (section.kind === 'work' ? 1.5 * (1 - clamp(section.intensity, 0, 1)) : 4);
-      level = loudest > -60 ? db(clamp(target - loudest, -24, 24)) : 1;
+      level = this.measure(this.scoreOf(from), target);
       this.levels.set(from, level);
     }
     return level;
+  }
+
+  /** The gain at which a section leaves the master chain at `target` LUFS. */
+  private measure(score: Score, target: number): number {
+    const { mix } = this.options;
+    const { section } = score;
+    const length = section.endSec - section.startSec;
+    const quiet = { ...score, events: score.events.filter((event) => event.bus !== 'voice') };
+    const mixer = new Mixer(METER_RATE, mix, 4e6);
+    const parts: { level: number; blocks: Stereo[] }[] = [];
+    for (const share of length > 3 * METER_SECONDS ? [0, 0.55] : [0]) {
+      const bar = 240 / section.bpm;
+      const start = section.startSec + Math.floor((share * length) / bar) * bar;
+      const meter = new LoudnessMeter(METER_RATE);
+      const blocks: Stereo[] = [];
+      mixer.begin(quiet, start);
+      let frame = Math.round(start * METER_RATE);
+      const stop = Math.round(Math.min(section.endSec, start + METER_SECONDS) * METER_RATE);
+      while (frame < stop) {
+        const frames = Math.min(BLOCK, stop - frame);
+        mixer.render(frame, frames);
+        meter.push(mixer.mix.left, mixer.mix.right, frames);
+        blocks.push({ left: mixer.mix.left.slice(0, frames), right: mixer.mix.right.slice(0, frames) });
+        frame += frames;
+      }
+      parts.push({ level: meter.integrated(), blocks });
+    }
+    const level = Math.max(...parts.map((part) => part.level));
+    if (level < -60) return 1;
+    // A part far below the loudest is a hole the style wrote on purpose.
+    const typical = parts.filter((part) => part.level > level - 3).flatMap((part) => part.blocks);
+
+    // The master takes some of the level back, more the harder it is driven,
+    // so play those parts through it and correct by what comes out.
+    let gain = target - level;
+    const out = block();
+    for (let pass = 0; pass < 2; pass++) {
+      const master = new Master(METER_RATE, mix);
+      const meter = new LoudnessMeter(METER_RATE);
+      for (const { left, right } of typical) {
+        out.left.set(left);
+        out.right.set(right);
+        master.process(out, SILENCE, db(gain), left.length);
+        meter.push(out.left, out.right, left.length);
+      }
+      gain = clamp(gain + (target - meter.integrated()) * 1.15, target - level - 12, target - level + 12);
+    }
+    return db(clamp(gain, -30, 24));
   }
 
   /** Make one block and add it to `pending`. */
@@ -680,9 +732,13 @@ export class Renderer {
       const index = this.sectionAt(this.at);
       if (index !== this.index) {
         this.index = index;
-        this.level = this.levelOf(index);
         this.mixer.begin(this.scoreOf(index), this.at / sampleRate, this.scores.get(index - 1)?.air);
         for (const key of this.scores.keys()) if (key < index) this.scores.delete(key);
+        if (this.measured) this.level = this.levelOf(index);
+      }
+      if (!this.measured && this.at >= this.measureAt) {
+        this.level += (this.levelOf(index) - this.level) * this.glide;
+        this.measured = this.at >= this.measureAt + GLIDE_SECONDS * 2 * sampleRate;
       }
       const end = index + 1 < grid.sections.length ? this.starts[index + 1] : this.totalFrames;
       frames = Math.min(BLOCK, end - this.at);

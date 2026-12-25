@@ -61,10 +61,10 @@ export const techno: Style<Song> = {
 2. One-shots are cached by instrument id and arguments. Reuse argument values: round a cutoff to steps, vary `gain` instead of a `level` argument, use `take: bar % 3` for round robin. A new value every note is slow. Prefix your ids with the style name.
 3. Instruments return seconds times `sampleRate` frames, start with energy on the first millisecond, and end faded.
 4. Buses: `kick`, `drums`, `bass`, `music`, `fx`. A known drum or bass instrument finds its own; everything else goes to `music`, which has its lows cut.
-5. Every work section is brought to the same loudness, so gains only set the balance inside it. Rests keep the gain of the work ahead: write them quieter and thinner. Aim for a drop 6 to 12 LU over the last two seconds of the rest.
+5. Every work section is measured and played at -12.2 LUFS after the master, less when its intensity is low, so gains only set the balance inside it. `mix.level` is the style's usual gain in dB, used for a track's first second: leave it out while writing, then set it so nothing moves early on. Rests keep the gain of the work ahead: write them quieter and thinner. Aim for a drop 6 to 12 LU over the last two seconds of the rest.
 6. Work must hit in full on its first sample: kick, bass and hook at bar 0, step 0.
 7. Bass needs harmonics above 200 Hz to exist on a phone. Leave room for the kick with rhythm as well as ducking.
-8. Vary by seed and by work number, and let one theme return. Count rest chords back from the end so the last one leads to the first of the drop.
+8. Vary by seed and by work number, and let one theme return, never note for note: `develop(rng, melody, round, move)` keeps its call and ending and changes the rest a little more each round. Move drums, fills and layers on as well (`__tests__/musicLong.test.ts` checks). Count rest chords back from the end so the last one leads to the first of the drop.
 
 ## Hearing it
 

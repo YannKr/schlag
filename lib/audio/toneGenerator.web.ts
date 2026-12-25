@@ -90,6 +90,31 @@ const OUTPUT_GAIN = 0.5;
 /** Limiter threshold (dBFS). Only tones that overlap reach it. */
 const LIMITER_THRESHOLD_DB = -5.5;
 
+/** The last stage leaves anything up to this level alone (full scale is 1). */
+const CEILING_KNEE = 0.9;
+
+/**
+ * The last stage before the speakers, shared by beeps and music. A beep on a
+ * drop can add up past full scale when the music has had no time to give way;
+ * this rounds the top off instead of letting the browser clip it. It has no
+ * delay and changes nothing below the knee.
+ */
+function createCeiling(ctx: AudioContext): { input: AudioNode; output: AudioNode } {
+  // The curve covers -1..1, so halve the signal to have it cover -2..2.
+  const input = ctx.createGain();
+  input.gain.value = 0.5;
+  const shaper = ctx.createWaveShaper();
+  const room = 0.99 - CEILING_KNEE;
+  shaper.curve = Float32Array.from({ length: 4097 }, (_, i) => {
+    const x = (i / 4096) * 4 - 2;
+    const level = Math.abs(x);
+    if (level <= CEILING_KNEE) return x;
+    return Math.sign(x) * (CEILING_KNEE + room * Math.tanh((level - CEILING_KNEE) / room));
+  });
+  input.connect(shaper);
+  return { input, output: shaper };
+}
+
 /**
  * A scheduled tone is moved when its audio-clock time is off by this (s).
  * Larger than the step of `currentTime`, so only real drift moves a tone.
@@ -125,6 +150,7 @@ interface ScheduledTone {
 export class ToneGeneratorWeb {
   private audioContext: AudioContext | null = null;
   private output: GainNode | null = null;
+  private finalStage: AudioNode | null = null;
   private volume = 1;
   private scheduled: Map<string, ScheduledTone> = new Map();
 
@@ -168,10 +194,13 @@ export class ToneGeneratorWeb {
       limiter.release.value = 0.05;
 
       output.connect(limiter);
-      limiter.connect(ctx.destination);
+      const ceiling = createCeiling(ctx);
+      limiter.connect(ceiling.input);
+      ceiling.output.connect(ctx.destination);
 
       this.audioContext = ctx;
       this.output = output;
+      this.finalStage = ceiling.input;
       this.initialized = true;
     } catch (error) {
       console.warn('[ToneGeneratorWeb] Failed to create AudioContext:', error);
@@ -202,6 +231,11 @@ export class ToneGeneratorWeb {
   /** The context, so that the music can share its clock and its output. */
   getContext(): AudioContext | null {
     return this.audioContext;
+  }
+
+  /** Where the music joins the beeps, ahead of the shared last stage. */
+  getMusicInput(): AudioNode | null {
+    return this.finalStage;
   }
 
   /** The audio time of an epoch time, or null while there is no audio. */
@@ -321,6 +355,7 @@ export class ToneGeneratorWeb {
     this.scheduled.clear();
     this.clockOffsets = [];
     this.output = null;
+    this.finalStage = null;
     if (this.audioContext) {
       try {
         await this.audioContext.close();

@@ -14,7 +14,7 @@ import {
 import { clap, cymbal, hat, impact, kick, pad, perc, piano, pluck, snare, sub } from '../instruments';
 import { defineInstrument } from '../render';
 import {
-  buildUp, chord, degreeNote, dropHit, fold, melodyBar, progression, transpose,
+  buildUp, chord, degreeNote, develop, dropHit, fold, melodyBar, progression, transpose,
   type Chord, type Key, type Melody, type MelodyNote, type Phrase, type SectionWriter, type SongContext, type Style,
 } from '../style';
 
@@ -156,6 +156,7 @@ function writeSong({ rng, workCount }: SongContext): HardstyleSong {
   const themeKick = rng.int(0, 2);
   const detune = rng.pick([20, 25, 30]);
   let other = 0;
+  let returns = 0;
   const parts = Array.from({ length: Math.max(1, workCount) }, (_, i): Part => {
     const own = rng.fork(`part ${i}`);
     const isLast = i === workCount - 1;
@@ -163,9 +164,11 @@ function writeSong({ rng, workCount }: SongContext): HardstyleSong {
     const lift = isLast && workCount > 1 ? 2 : 0;
     const partKey = transpose(key, isTheme ? lift : own.pick([0, 0, -2, 3, 1]));
     const tune = isTheme ? tunes[0] : tunes[1 + (other % (tunes.length - 1))];
+    // How often this tune has been here before. The last theme comes home.
+    const round = isTheme ? (isLast ? 0 : returns++) : Math.floor(other / (tunes.length - 1));
     const scene = isTheme ? 'anthem' : of(scenes, other);
     if (!isTheme) other++;
-    const plain = readTune(tune);
+    const plain = develop(own.fork('develop'), readTune(tune), round, tune.move);
     const chords = progression(partKey, tune.move, 'triad', 52, 72);
     const way = isTheme ? themeWay : own.int(0, 2);
     return {
@@ -176,7 +179,7 @@ function writeSong({ rng, workCount }: SongContext): HardstyleSong {
       melody: varyTune(own, plain, way),
       again: varyTune(own, plain, (way + 1 + own.int(0, 1)) % 3),
       isTheme,
-      variant: own.int(0, 2),
+      variant: own.int(0, 2) + round,
       kick: isTheme ? themeKick : (themeKick + 1 + (other % 2)) % 3,
       detune,
     };
@@ -652,6 +655,7 @@ export const hardstyle: Style<HardstyleSong> = {
     },
     reverb: { seconds: 2.1, gain: 0.9 },
     glue: 0.4,
+    level: -7.8,
     push: 3,
   },
   song: writeSong,
