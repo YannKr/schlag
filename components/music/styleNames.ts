@@ -14,6 +14,13 @@ export const STYLE_NAMES: Record<StyleId, string> = {
   hardstyle: 'Hardstyle',
 };
 
+export const KIND_NAMES: Record<SegmentKind, string> = {
+  warmup: 'Warm-up',
+  work: 'Work',
+  rest: 'Rest',
+  cooldown: 'Cool-down',
+};
+
 /** Full-bleed colour of each kind of section, with a text colour that reads on it. */
 export const KIND_COLORS: Record<SegmentKind, { background: string; text: string }> = {
   warmup: { background: '#E2A907', text: '#141416' },

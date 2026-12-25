@@ -170,7 +170,7 @@ export class MusicPlayer {
 
   /** Where playback goes as soon as there is sound for it. */
   private wanted:
-    | { kind: 'from'; sec: number }
+    | { kind: 'from'; sec: number; shift?: number }
     | { kind: 'follow'; origin: number }
     | null = null;
   private untilSec: number | null = null;
@@ -213,17 +213,24 @@ export class MusicPlayer {
   /**
    * Choose the track. What is playing goes on until the new track has sound
    * for the same place, so a new style takes over without a hole.
+   *
+   * @param shift Standalone playback goes on this much further in the new
+   *              track (s), for when the plan before the playhead changed.
    */
-  load(spec: TrackSpec): void {
+  load(spec: TrackSpec, shift: number = 0): void {
     if (this.spec && sameSpec(this.spec, spec)) return;
     this.spec = spec;
     this.dropSkipStream();
     for (const stream of [...this.streams.values()]) {
       if (stream !== this.run?.stream) this.close(stream);
     }
-    if (this.run && !this.wanted) {
+    if (this.wanted?.kind === 'from') {
+      // Not there yet: the change moves the place it is going to.
+      this.wanted.sec += shift;
+      this.wanted.shift = (this.wanted.shift ?? 0) + shift;
+    } else if (this.run && !this.wanted) {
       this.wanted = this.run.floating
-        ? { kind: 'from', sec: this.positionOf(this.run) }
+        ? { kind: 'from', sec: this.positionOf(this.run) + shift, shift }
         : { kind: 'follow', origin: this.run.origin };
     }
     this.pump();
@@ -536,7 +543,9 @@ export class MusicPlayer {
 
     if (wanted.kind === 'from') {
       // A track that takes over from another one goes on where that one is.
-      const sec = this.run ? now - this.run.origin : wanted.sec;
+      const sec = this.run
+        ? Math.max(0, now - this.run.origin + (wanted.shift ?? 0))
+        : wanted.sec;
       const frame = Math.round(sec * rate);
       const stream = this.streamAt(frame, 0);
       if (stream.headFrame - frame < START_BUFFER * rate && !stream.ended) return;

@@ -16,7 +16,8 @@ import {
   trackFileName,
 } from '../../lib/music/export';
 import { parsePlan } from '../../lib/music/plan';
-import type { Grid, PlanSegment, StyleId } from '../../lib/music/types';
+import { fits, playheadShift, readRows, toRows, type PlanRow } from '../../lib/music/planEdit';
+import type { ClassPlan, Grid, StyleId } from '../../lib/music/types';
 import {
   createMusicPlayer,
   type ExportHandle,
@@ -24,13 +25,41 @@ import {
   type TrackSpec,
 } from '../../lib/audio/musicPlayer';
 import { CLASS_MUSIC_CSS } from './classMusicCss';
-import { KIND_COLORS, STYLE_NAMES } from './styleNames';
+import { IntervalList } from './IntervalList';
+import { KIND_COLORS, KIND_NAMES, STYLE_NAMES } from './styleNames';
 
 export interface ClassMusicProps {
   onBack?: () => void;
   createWorker?: () => Worker;
   /** Hand a file to the user. False when this page cannot save files. */
   save?: (filename: string, data: Uint8Array<ArrayBuffer> | string, type: string) => Promise<boolean>;
+  /**
+   * Have the plan read by someone better at it. Resolves with rows for
+   * `readRows`, or null when it can't be done now. Not in the app, which
+   * works without a network.
+   */
+  askClaude?: (text: string, signal: AbortSignal) => Promise<unknown>;
+  /** Keep an answer to "Would you train to this?". */
+  onFeedback?: (feedback: Feedback) => Promise<void>;
+}
+
+export interface Feedback {
+  style: StyleId;
+  seed: number;
+  /** 1-based number of the work interval. */
+  work: number;
+  /** Tells tracks for different classes apart. Says nothing about the class. */
+  plan: string;
+  answer: 'yes' | 'no';
+}
+
+/** A short fingerprint (FNV-1a) of what decides the sound of a plan. */
+function fingerprint(text: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
 }
 
 const EXAMPLES: Array<{ name: string; text: string }> = [
@@ -49,7 +78,6 @@ const BEFORE_WORK = 5;
 /** Wait after the last key press before a new plan is used (ms). */
 const TYPING_PAUSE_MS = 600;
 
-const KIND_NAMES = { warmup: 'Warm-up', work: 'Work', rest: 'Rest', cooldown: 'Cool-down' };
 
 function newSeed(): number {
   return 1 + Math.floor(Math.random() * 9999);
@@ -70,19 +98,61 @@ async function saveWithLink(
   return true;
 }
 
-interface TimedSegment extends PlanSegment {
+/** The plan as it is now, however it came about. Undo goes back to older ones. */
+interface Doc {
+  text: string;
+  title: string;
+  rows: PlanRow[];
+  notes: string[];
+  problems: string[];
+  /** Why the person should look at the rows, null when there is no reason. */
+  check: 'reader' | 'claude' | null;
+}
+
+const MAX_UNDO = 100;
+
+function docFromText(text: string): { doc: Doc; style: StyleId | null } {
+  const { plan, notes, problems, confidence, style } = parsePlan(text);
+  const doc: Doc = {
+    text,
+    title: plan.title,
+    rows: toRows(plan.segments),
+    notes,
+    problems,
+    check: confidence === 'check' && text.trim() !== '' ? 'reader' : null,
+  };
+  return { doc, style };
+}
+
+/** Where a first listen starts: just before the first work interval. */
+function firstDrop(rows: PlanRow[]): number {
+  let start = 0;
+  for (const row of rows) {
+    if (row.kind === 'work') return Math.max(0, start - BEFORE_WORK);
+    start += row.seconds;
+  }
+  return 0;
+}
+
+interface TimedSegment extends PlanRow {
   start: number;
   /** 1-based among work intervals, 0 for others. */
   work: number;
 }
 
-export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassMusicProps) {
+export function ClassMusic({ onBack, createWorker, save = saveWithLink, askClaude, onFeedback }: ClassMusicProps) {
   const [text, setText] = useState(EXAMPLES[0].text);
-  const [planText, setPlanText] = useState(text);
+  const [doc, setDoc] = useState(() => docFromText(EXAMPLES[0].text).doc);
+  const [history, setHistory] = useState<Doc[]>([]);
+  const [listOpen, setListOpen] = useState(false);
+  const [asking, setAsking] = useState(false);
+  const [askProblem, setAskProblem] = useState('');
+  const [answers, setAnswers] = useState<Record<string, Feedback['answer']>>({});
   const [style, setStyle] = useState<StyleId>(STYLES[0].id);
   const [seed, setSeed] = useState(newSeed);
   const [playerState, setPlayerState] = useState<PlayerState>('idle');
-  const [resting, setResting] = useState(0); // the place while nothing plays
+  /** The place while nothing plays. Null: nobody has chosen one yet. */
+  const [chosen, setChosen] = useState<number | null>(null);
   const [second, setSecond] = useState(0);
   const [saving, setSaving] = useState<number | null>(null);
   const [message, setMessage] = useState('');
@@ -93,31 +163,100 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
   const headRef = useRef<HTMLDivElement>(null);
   const createWorkerRef = useRef(createWorker);
 
+  const restingRef = useRef(0);
+  const askRef = useRef<AbortController | null>(null);
+  /** Rows of the track that is loaded, to keep the playhead in its row. */
+  const loadedRef = useRef<PlanRow[]>([]);
+
+  /** Replace the plan, and remember the old one for Undo. */
+  const change = useCallback(
+    (next: Doc) => {
+      setHistory((old) => [...old.slice(1 - MAX_UNDO), doc]);
+      setDoc(next);
+      if (next.check) setListOpen(true);
+    },
+    [doc],
+  );
+
+  const readText = useCallback(
+    (value: string) => {
+      askRef.current?.abort();
+      setAskProblem('');
+      const { doc: next, style: named } = docFromText(value);
+      change(next);
+      // A style named in the text counts as picking it.
+      if (named && STYLES.some(({ id }) => id === named)) setStyle(named);
+    },
+    [change],
+  );
+
   useEffect(() => {
-    if (text === planText) return;
-    const timer = setTimeout(() => setPlanText(text), TYPING_PAUSE_MS);
+    if (text === doc.text) return;
+    const timer = setTimeout(() => readText(text), TYPING_PAUSE_MS);
     return () => clearTimeout(timer);
-  }, [text, planText]);
+  }, [text, doc.text, readText]);
 
-  const [asked, setAsked] = useState<StyleId | null>(null);
-  const { plan, notes, problems, style: askedStyle } = useMemo(() => parsePlan(planText), [planText]);
+  const undo = (): void => {
+    const last = history[history.length - 1];
+    if (!last) return;
+    setHistory(history.slice(0, -1));
+    setDoc(last);
+    setText(last.text);
+  };
+
+  const changeRows = (rows: PlanRow[]): boolean => {
+    if (rows === doc.rows) return true;
+    if (!fits(rows)) return false;
+    change({ ...doc, rows });
+    return true;
+  };
+
+  const ask = async (): Promise<void> => {
+    if (!askClaude) return;
+    const control = new AbortController();
+    askRef.current = control;
+    setAsking(true);
+    setAskProblem('');
+    try {
+      const answer = await askClaude(doc.text, control.signal);
+      if (control.signal.aborted) return;
+      const segments = readRows(answer);
+      if (segments) {
+        change({ ...doc, rows: toRows(segments), notes: [], problems: [], check: 'claude' });
+      } else {
+        setAskProblem('Claude could not make a plan of this text. Fix the rows below by hand.');
+      }
+    } catch {
+      if (!control.signal.aborted) {
+        setAskProblem('Claude could not be asked just now. Try again, or fix the rows below.');
+      }
+    } finally {
+      if (askRef.current === control) {
+        askRef.current = null;
+        setAsking(false);
+      }
+    }
+  };
+
+  const plan = useMemo<ClassPlan>(
+    () => ({
+      title: doc.title,
+      segments: doc.rows.map(({ kind, seconds, label, intensity }) => ({ kind, seconds, label, intensity })),
+    }),
+    [doc.title, doc.rows],
+  );
   const total = planSeconds(plan);
-
-  // A style named in the text counts as picking it, once.
-  if (askedStyle !== asked) {
-    setAsked(askedStyle);
-    if (askedStyle && STYLES.some(({ id }) => id === askedStyle)) setStyle(askedStyle);
-  }
+  const resting = Math.min(chosen ?? firstDrop(doc.rows), Math.max(0, total - 1));
 
   const segments = useMemo(() => {
     let start = 0;
     let work = 0;
-    return plan.segments.map((segment): TimedSegment => {
+    return doc.rows.map((segment): TimedSegment => {
       const timed = { ...segment, start, work: segment.kind === 'work' ? ++work : 0 };
       start += segment.seconds;
       return timed;
     });
-  }, [plan]);
+  }, [doc.rows]);
   const works = segments.filter((segment) => segment.work > 0);
 
   // -----------------------------------------------------------------------
@@ -137,18 +276,37 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
     if (!player) setMessage('This browser cannot play class music. Try a newer one.');
     return () => {
       exportRef.current?.cancel();
+      askRef.current?.abort();
       playerRef.current = null;
       void player?.dispose();
     };
   }, []);
 
   useEffect(() => {
+    restingRef.current = resting;
+  }, [resting]);
+
+  // Names don't change the sound, so a new name must not render it again.
+  const soundKey = JSON.stringify(doc.rows.map((row) => [row.kind, row.seconds, row.intensity]));
+  const rowsRef = useRef(doc.rows);
+  useEffect(() => {
+    rowsRef.current = doc.rows;
+  }, [doc.rows]);
+
+  useEffect(() => {
     const player = playerRef.current;
-    if (!player || plan.segments.length === 0) return;
-    const spec: TrackSpec = { plan, style, seed, countdown: true };
-    player.load(spec);
-    if (player.position() === null) player.prepare(0);
-  }, [plan, style, seed]);
+    const rows = rowsRef.current;
+    if (!player) return;
+    if (rows.length === 0) {
+      player.pause();
+      return;
+    }
+    const spec: TrackSpec = { plan: { title: '', segments: rows }, style, seed, countdown: true };
+    const position = player.position();
+    player.load(spec, position === null ? 0 : playheadShift(loadedRef.current, rows, position));
+    loadedRef.current = rows;
+    if (position === null) player.prepare(restingRef.current);
+  }, [soundKey, style, seed]);
 
   const playing = playerState === 'playing' || playerState === 'loading';
 
@@ -175,7 +333,7 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
   }, [playing, resting, total]);
 
   useEffect(() => {
-    if (playerState === 'ended') setResting(0);
+    if (playerState === 'ended') setChosen(0);
   }, [playerState]);
 
   const goTo = useCallback(
@@ -184,7 +342,7 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
       if (!player || total === 0) return;
       setMessage('');
       const place = Math.max(0, Math.min(total - 1, sec));
-      setResting(place);
+      setChosen(place);
       // Sound may only start from a click or a key press; this is one.
       void player.context.resume();
       player.playFrom(place);
@@ -195,7 +353,7 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
   const toggle = (): void => {
     const player = playerRef.current;
     if (playing && player) {
-      setResting(player.position() ?? resting);
+      setChosen(player.position() ?? resting);
       player.pause();
     } else {
       goTo(resting >= total - 1 ? 0 : resting);
@@ -212,6 +370,20 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
   const left = current ? current.start + current.seconds - at : 0;
   const colors = KIND_COLORS[current?.kind ?? 'work'];
   const next = works.find((segment) => segment.start - BEFORE_WORK > at) ?? works[0];
+
+  const planId = fingerprint(soundKey);
+  const answerKey = `${planId}-${style}-${seed}-${current?.work ?? 0}`;
+  const giveFeedback = async (answer: Feedback['answer']): Promise<void> => {
+    if (!onFeedback || !current || answers[answerKey] === answer) return;
+    const before = answers;
+    setAnswers({ ...before, [answerKey]: answer });
+    try {
+      await onFeedback({ style, seed, work: current.work, plan: planId, answer });
+    } catch {
+      setAnswers(before);
+      setMessage('Your answer was not saved.');
+    }
+  };
 
   // -----------------------------------------------------------------------
   // Timeline
@@ -322,6 +494,32 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
                     : 'Last part'}
             </div>
           </div>
+          {onFeedback && (
+            <div className="cm-ask">
+              {playing && current?.kind === 'work' && (
+                <>
+                  <span id="cm-would">Would you train to this?</span>
+                  <span className="cm-yn" role="group" aria-labelledby="cm-would">
+                    {(['yes', 'no'] as const).map((answer) => (
+                      <button
+                        key={answer}
+                        type="button"
+                        aria-pressed={answers[answerKey] === answer}
+                        onClick={() => void giveFeedback(answer)}
+                      >
+                        {answer === 'yes' ? 'Yes' : 'No'}
+                      </button>
+                    ))}
+                  </span>
+                  <small>
+                    {answers[answerKey]
+                      ? 'Saved. Thank you.'
+                      : 'The owner and editors of this page see the answers and may work out whose they are.'}
+                  </small>
+                </>
+              )}
+            </div>
+          )}
           <div className="cm-ctl">
             <button type="button" className="cm-play" onClick={toggle} disabled={empty}>
               {playing ? 'Pause' : 'Play'}
@@ -332,6 +530,9 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
               disabled={!next}
             >
               Next drop
+            </button>
+            <button type="button" onClick={() => goTo(0)} disabled={empty}>
+              From the start
             </button>
             <button type="button" onClick={() => setSeed(newSeed())} disabled={empty}>
               New version
@@ -396,7 +597,7 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
                   aria-pressed={text === example.text}
                   onClick={() => {
                     setText(example.text);
-                    setPlanText(example.text);
+                    if (example.text !== doc.text) readText(example.text);
                   }}
                 >
                   {example.name}
@@ -410,20 +611,72 @@ export function ClassMusic({ onBack, createWorker, save = saveWithLink }: ClassM
                   {works.length === 1 ? '' : 's'}
                 </p>
               )}
-              {problems.length + notes.length > 0 && (
+              {doc.check && (
+                <div className="cm-check">
+                  <p>
+                    <b>
+                      {doc.check === 'claude'
+                        ? 'Claude read it like this. Check it before class: look through the rows.'
+                        : doc.problems.length > 0
+                          ? 'Check this before class:'
+                          : 'Check this before class: look through the rows.'}
+                    </b>
+                  </p>
+                  {doc.problems.length > 0 && (
+                    <ul>
+                      {doc.problems.map((problem) => (
+                        <li key={problem}>{problem}</li>
+                      ))}
+                    </ul>
+                  )}
+                  <div className="cm-act">
+                    {doc.check === 'reader' && askClaude && !asking && (
+                      <button type="button" className="cm-main" onClick={() => void ask()}>
+                        Ask Claude to read it
+                      </button>
+                    )}
+                    {asking && (
+                      <button type="button" onClick={() => askRef.current?.abort()}>
+                        Claude is reading it. Stop
+                      </button>
+                    )}
+                    <button type="button" onClick={() => setDoc({ ...doc, check: null, problems: [] })}>
+                      It is right
+                    </button>
+                  </div>
+                  {askProblem && <p>{askProblem}</p>}
+                </div>
+              )}
+              {(doc.check ? doc.notes : [...doc.problems, ...doc.notes]).length > 0 && (
                 <ul className="cm-notes">
-                  {problems.map((problem) => (
-                    <li key={problem} className="bad">
-                      {problem}
-                    </li>
-                  ))}
-                  {notes.map((note) => (
+                  {(doc.check ? doc.notes : [...doc.problems, ...doc.notes]).map((note) => (
                     <li key={note}>{note}</li>
                   ))}
                 </ul>
               )}
             </div>
           </div>
+        </div>
+
+        <div className="cm-wide">
+          <button
+            type="button"
+            className="cm-open"
+            aria-expanded={listOpen}
+            onClick={() => setListOpen(!listOpen)}
+          >
+            {listOpen ? 'Hide the rows' : 'Change the rows'}
+          </button>
+          {listOpen && (
+            <IntervalList
+              key={doc.text}
+              rows={doc.rows}
+              playingId={playing ? (current?.id ?? null) : null}
+              onChange={changeRows}
+              onUndo={undo}
+              canUndo={history.length > 0}
+            />
+          )}
         </div>
 
         <div>
