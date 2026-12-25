@@ -9,7 +9,7 @@
 - Tests that fail when a style plays a listed famous riff, repeats a work section, or misses the start of one (`musicOriginality`, `musicLong`, `e2e/music.spec.ts`).
 
 ### Changed
-- **Web: beeps and music share a last stage that rounds off peaks over full scale.** Beeps alone never reach it.
+- **Web: beeps and music share a last stage that rounds off peaks over full scale.** A single beep stays below it.
 
 ## [0.3.4.0] - 2026-12-04
 
