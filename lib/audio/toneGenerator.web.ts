@@ -199,6 +199,19 @@ export class ToneGeneratorWeb {
     return this.audioContext !== null && this.audioContext.state === 'running';
   }
 
+  /** The context, so that the music can share its clock and its output. */
+  getContext(): AudioContext | null {
+    return this.audioContext;
+  }
+
+  /** The audio time of an epoch time, or null while there is no audio. */
+  audioTimeOf(epochMs: number): number | null {
+    const ctx = this.audioContext;
+    if (!ctx || ctx.state !== 'running') return null;
+    const now = Date.now();
+    return this.contextTimeAt(ctx, now) + (epochMs - now) / 1000;
+  }
+
   /**
    * Set the volume of everything on the bus (0..1), including tones that
    * are already scheduled or sounding.

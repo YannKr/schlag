@@ -33,6 +33,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import Svg, { Path, Polygon, Rect } from 'react-native-svg';
 
+import { WorkoutMusicButton } from '@/components/music/WorkoutMusicButton';
 import { AnimatedCountdown } from '@/components/AnimatedCountdown';
 import { Glyph } from '@/components/Glyph';
 import { KeyboardShortcutOverlay } from '@/components/KeyboardShortcutOverlay';
@@ -58,6 +59,9 @@ import {
 } from '@/constants/typography';
 
 import { useTimerLoop } from '@/hooks/useTimerLoop';
+import { MUSIC_SUPPORTED } from '@/lib/audio/musicPlayer';
+import { STYLES } from '@/lib/music';
+import type { StyleId } from '@/lib/music/types';
 import { useSequenceStore } from '@/stores/sequenceStore';
 import { useSessionStore } from '@/stores/sessionStore';
 import { useSettingsStore } from '@/stores/settingsStore';
@@ -542,6 +546,34 @@ export default function WorkoutScreen() {
   const sessionIdRef = useRef<string | null>(null);
   const startedAtRef = useRef<number>(Date.now());
 
+  // The music choice belongs to the workout and is remembered for the next
+  // time. A style this version does not have counts as off.
+  const updateSetting = useSettingsStore((s) => s.updateSetting);
+  const savedStyle = settings.musicBySequence?.[id ?? ''];
+  const musicStyle =
+    (MUSIC_SUPPORTED && STYLES.find((style) => style.id === savedStyle)?.id) || null;
+
+  const applyMusic = useCallback(
+    (style: StyleId | null) => {
+      const sequence = sequenceRef.current;
+      if (!sequence) return;
+      timerLoop.setMusic(sequence, style).catch((err) => {
+        console.warn('[WorkoutScreen] Music did not start:', err);
+      });
+    },
+    [timerLoop],
+  );
+
+  const handleMusicChange = useCallback(
+    (style: StyleId | null) => {
+      if (!id) return;
+      const { [id]: _previous, ...others } = settings.musicBySequence ?? {};
+      updateSetting('musicBySequence', style ? { ...others, [id]: style } : others);
+      applyMusic(style);
+    },
+    [id, settings.musicBySequence, updateSetting, applyMusic],
+  );
+
   // Startup.
   useEffect(() => {
     if (hasStartedRef.current || !id) return;
@@ -560,6 +592,9 @@ export default function WorkoutScreen() {
 
     sessionIdRef.current = startSession(sequence);
     startedAtRef.current = Date.now();
+
+    // During the get-ready countdown, so the first drop is there in time.
+    if (musicStyle) applyMusic(musicStyle);
 
     timerLoop
       .restore(sequence)
@@ -870,6 +905,15 @@ export default function WorkoutScreen() {
           <Text style={styles.getReadyEyebrow}>GET READY</Text>
           <Text style={styles.getReadyCountdown}>{getReadyRemaining}</Text>
           <Text style={styles.getReadySequenceName}>{sequenceName}</Text>
+          {MUSIC_SUPPORTED && (
+            <View style={styles.getReadyMusic}>
+              <WorkoutMusicButton
+                style={musicStyle}
+                onChange={handleMusicChange}
+                color={SIGNAL.paper}
+              />
+            </View>
+          )}
         </View>
       </View>
     );
@@ -1063,6 +1107,16 @@ export default function WorkoutScreen() {
           </View>
         </View>
 
+        {MUSIC_SUPPORTED && (
+          <View style={styles.musicRow}>
+            <WorkoutMusicButton
+              style={musicStyle}
+              onChange={handleMusicChange}
+              color={textColor}
+            />
+          </View>
+        )}
+
         {/* Expanded timeline list */}
         {isExpanded && (
           <TimelineList
@@ -1138,6 +1192,8 @@ export default function WorkoutScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
+  getReadyMusic: { marginTop: SPACING.xl },
+  musicRow: { paddingBottom: SPACING.md },
   contentArea: { flex: 1, overflow: 'hidden' },
 
   // Header grid

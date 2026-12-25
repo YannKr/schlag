@@ -174,7 +174,13 @@ SequenceRow.displayName = 'SequenceRow';
 // Empty state
 // ---------------------------------------------------------------------------
 
-function EmptyState({ onCreatePress }: { onCreatePress: () => void }) {
+function EmptyState({
+  onCreatePress,
+  onClassMusicPress,
+}: {
+  onCreatePress: () => void;
+  onClassMusicPress: () => void;
+}) {
   return (
     <View style={styles.emptyContainer}>
       <Text style={styles.emptyIcon}>+</Text>
@@ -189,6 +195,14 @@ function EmptyState({ onCreatePress }: { onCreatePress: () => void }) {
         style={({ pressed }) => [styles.emptyCta, pressed && styles.emptyCtaPressed]}
       >
         <Text style={styles.emptyCtaText}>＋ NEW SEQUENCE</Text>
+      </Pressable>
+      <Pressable
+        onPress={onClassMusicPress}
+        accessibilityRole="button"
+        accessibilityLabel="Class music. Make a track that fits your class"
+        style={({ pressed }) => [styles.emptyMusic, pressed && styles.quickTilePressed]}
+      >
+        <Text style={styles.emptyMusicText}>Or make class music</Text>
       </Pressable>
     </View>
   );
@@ -315,6 +329,10 @@ export default function LibraryScreen() {
     router.push('/templates' as any);
   }, [router]);
 
+  const handleOpenClassMusic = useCallback(() => {
+    router.push('/class-music' as any);
+  }, [router]);
+
   const renderItem = useCallback(
     ({ item, index }: ListRenderItemInfo<Sequence>) => (
       <SequenceRow
@@ -367,6 +385,15 @@ export default function LibraryScreen() {
               </Pressable>
             ))}
           </View>
+          <Pressable
+            onPress={handleOpenClassMusic}
+            accessibilityRole="button"
+            accessibilityLabel="Class music. Make a track that fits your class"
+            style={({ pressed }) => [styles.musicTile, pressed && styles.quickTilePressed]}
+          >
+            <Text style={styles.quickLabel}>Class music</Text>
+            <Text style={styles.musicBlurb}>Make a track that fits your class</Text>
+          </Pressable>
         </View>
 
         {/* Saved list header */}
@@ -457,7 +484,10 @@ export default function LibraryScreen() {
   return (
     <View style={styles.container}>
       {sequences.length === 0 ? (
-        <EmptyState onCreatePress={handleCreateSequence} />
+        <EmptyState
+          onCreatePress={handleCreateSequence}
+          onClassMusicPress={handleOpenClassMusic}
+        />
       ) : (
         <FlatList
           data={filteredSequences}
@@ -546,6 +576,33 @@ const styles = StyleSheet.create({
   quickStartGrid: {
     flexDirection: 'row',
     gap: SPACING.sm,
+  },
+  emptyMusic: {
+    marginTop: SPACING.md,
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: SPACING.lg,
+  },
+  emptyMusicText: {
+    fontFamily: FONT_FAMILY.sans,
+    fontSize: FONT_SIZE.bodyLarge,
+    color: SIGNAL.ink,
+    textDecorationLine: 'underline',
+  },
+  musicTile: {
+    marginTop: SPACING.sm,
+    minHeight: 56,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: SIGNAL.divider,
+    paddingHorizontal: SPACING.md,
+    paddingVertical: SPACING.sm,
+    justifyContent: 'center',
+    backgroundColor: SIGNAL.paper,
+  },
+  musicBlurb: {
+    fontFamily: FONT_FAMILY.sans,
+    fontSize: FONT_SIZE.body,
+    color: SIGNAL.ink,
   },
   quickTile: {
     flex: 1,

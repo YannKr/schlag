@@ -21,6 +21,9 @@ import { AppState, AppStateStatus, Platform } from 'react-native';
 import type { Sequence, TimerTickData, ToneName } from '@/types';
 import { TimerEngine } from '@/lib/timer/timerEngine';
 import { AudioEngine } from '@/lib/audio/audioEngine';
+import { musicSectionStarts, musicTarget, sequenceForMusic } from '@/lib/audio/musicSync';
+import type { StyleId } from '@/lib/music/types';
+import { planFromSequence } from '@/lib/music/plan';
 import { computeUpcomingBoundaries } from '@/lib/timer/timerCalculations';
 import {
   requestNotificationPermission,
@@ -55,6 +58,9 @@ const WEB_CUE_RESYNC_MS = 1000;
 
 /** Web: shortest time between two syncs of the tone plan (ms). */
 const WEB_CUE_RETRY_MS = 50;
+
+/** Web: tones this far ahead make room for themselves in the music (ms). */
+const MUSIC_DUCK_HORIZON_MS = 4000;
 
 /**
  * Web: tick interval of the timer that runs beside requestAnimationFrame
@@ -102,6 +108,13 @@ export interface UseTimerLoopReturn {
   /** Mute or unmute all audio cues (session-transient, not persisted). */
   setMuted: (muted: boolean) => void;
 
+  /**
+   * Choose the music of this workout (web), or null for none. Can be called
+   * before the workout starts, so the first drop is ready, and at any time
+   * during it. The music follows the timer.
+   */
+  setMusic: (sequence: Sequence, style: StyleId | null) => Promise<void>;
+
   /** Whether the timer is actively running or paused. */
   isActive: boolean;
 }
@@ -131,6 +144,11 @@ export function useTimerLoop(): UseTimerLoopReturn {
   // plan only changes when the state does, so it is not rebuilt each frame.
   const cueSyncRef = useRef({ key: '', at: 0 });
   const backgroundTickRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Web: the music of this workout, null while it is off. `key` and `at`
+  // are for the ducks what cueSyncRef is for the tones.
+  const musicRef = useRef<{ starts: number[]; key: string; at: number } | null>(null);
+  const musicSeedRef = useRef(0);
 
   // -----------------------------------------------------------------------
   // State — drives UI re-renders.
@@ -188,6 +206,35 @@ export function useTimerLoop(): UseTimerLoopReturn {
     }
 
     audio.syncCues(engine.getUpcomingCues({ horizonMs: NATIVE_CUE_HORIZON_MS, beeps, halfway }));
+  }, [globalBeepsEnabled]);
+
+  // -----------------------------------------------------------------------
+  // Music — follows the engine's state
+  // -----------------------------------------------------------------------
+
+  const syncMusic = useCallback(() => {
+    const music = musicRef.current;
+    const sequence = sequenceRef.current;
+    if (!music || !sequence) return;
+
+    const engine = engineRef.current;
+    const audio = audioRef.current;
+    const state = engine.getState();
+    const target = musicTarget(sequence, state, music.starts);
+    audio.syncMusic(target, state?.status === 'completed');
+
+    const beeps = globalBeepsEnabled && sequence.audio_config.use_builtin_beeps;
+    const key = `${state?.status}|${target?.originMs}|${beeps}`;
+    if (key === music.key && Date.now() - music.at < WEB_CUE_RESYNC_MS) return;
+    const done = audio.syncMusicDucks(
+      engine.getUpcomingCues({
+        horizonMs: MUSIC_DUCK_HORIZON_MS,
+        beeps,
+        halfway: sequence.audio_config.halfway_alert,
+      }),
+    );
+    music.key = done ? key : '';
+    music.at = Date.now();
   }, [globalBeepsEnabled]);
 
   // -----------------------------------------------------------------------
@@ -291,6 +338,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
     // Tones. Also runs while paused, where the plan is empty and tones
     // that were scheduled ahead are cancelled.
     syncTones();
+    syncMusic();
 
     // Update state for UI.
     setTickData(data);
@@ -302,7 +350,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
       clearTimerSession();
       cancelScheduledNotifications();
     }
-  }, [speakCues, syncTones]);
+  }, [speakCues, syncTones, syncMusic]);
 
   // -----------------------------------------------------------------------
   // Loop management
@@ -465,6 +513,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
     audioRef.current.stopSpeech();
     // Cancel the tones that were scheduled ahead.
     audioRef.current.syncCues([]);
+    if (musicRef.current) audioRef.current.syncMusic(null);
     clearTimerSession();
     cancelScheduledNotifications();
     sequenceRef.current = null;
@@ -478,6 +527,35 @@ export function useTimerLoop(): UseTimerLoopReturn {
 
   const setMuted = useCallback((muted: boolean) => {
     audioRef.current.setMuted(muted);
+  }, []);
+
+  const setMusic = useCallback(async (sequence: Sequence, style: StyleId | null) => {
+    if (Platform.OS !== 'web') return;
+    const audio = audioRef.current;
+    if (!style) {
+      if (musicRef.current) audio.loadMusic(null);
+      musicRef.current = null;
+      return;
+    }
+
+    await audio.initialize();
+
+    // One seed for the whole workout: another style plays the same class.
+    if (musicSeedRef.current === 0) {
+      musicSeedRef.current = 1 + Math.floor(Math.random() * 0x7ffffffe);
+    }
+    const starts = musicSectionStarts(sequence);
+    const target = musicTarget(sequence, engineRef.current.getState(), starts);
+    audio.loadMusic(
+      {
+        plan: planFromSequence(sequenceForMusic(sequence)),
+        style,
+        seed: musicSeedRef.current,
+        countdown: false,
+      },
+      target ? Math.max(0, (Date.now() - target.originMs) / 1000) : 0,
+    );
+    musicRef.current = { starts, key: '', at: 0 };
   }, []);
 
   // -----------------------------------------------------------------------
@@ -572,6 +650,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
     stop,
     finishAfterRound,
     setMuted,
+    setMusic,
     isActive,
   };
 }

@@ -5,6 +5,8 @@
  * They control global audio behavior, workout display theme, and defaults.
  */
 
+import type { StyleId } from '../lib/music/types';
+
 /** Workout screen background theme. Includes v2 Pro-only themes. */
 export type WorkoutTheme = 'dark' | 'light' | 'interval-color' | 'ember' | 'ocean' | 'forest' | 'midnight';
 
@@ -53,4 +55,7 @@ export interface AppSettings {
 
   /** Which expo-speech voice identifier to use for TTS. null = system default. */
   selectedVoiceId: string | null;
+
+  /** Music style chosen for a workout, by sequence id. Not there means off. */
+  musicBySequence?: Record<string, StyleId>;
 }

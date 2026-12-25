@@ -25,6 +25,8 @@ import { useSettingsStore } from '@/stores/settingsStore';
 import { ToneGenerator } from './toneGenerator';
 import { ToneGeneratorWeb } from './toneGenerator.web';
 import { SpeechEngine } from './speechEngine';
+import { createMusicPlayer, type TrackSpec } from './musicPlayer';
+import type { MusicTarget } from './musicSync';
 
 // ---------------------------------------------------------------------------
 // Type for the union of tone generator interfaces
@@ -42,6 +44,28 @@ const NATIVE_PRE_FIRE_MS = 50;
 /** Ids of played cues kept on native, so that no cue plays twice. */
 const MAX_PLAYED_IDS = 200;
 
+/**
+ * How far the music goes down under each tone, and for how long (s). The
+ * countdown beeps need room. The tones at a boundary fall on the drop,
+ * which has to keep its weight, so there the music gives way only a little.
+ */
+const TONE_DUCKS: Partial<Record<ToneName, { hold: number; level: number }>> = {
+  countdown3: { hold: 0.1, level: 0.4 },
+  countdown2: { hold: 0.1, level: 0.4 },
+  countdown1: { hold: 0.1, level: 0.4 },
+  halfway: { hold: 0.06, level: 0.5 },
+  intervalStart: { hold: 0.08, level: 0.65 },
+  intervalEnd: { hold: 0.21, level: 0.65 },
+  workoutComplete: { hold: 0.42, level: 0.4 },
+};
+
+/** Level of the music under a voice, and how long a spoken number takes (s). */
+const VOICE_DUCK_LEVEL = 0.5;
+const SPOKEN_NUMBER_SECONDS = 0.7;
+
+/** Fade of the music when the workout is over or stopped (s). */
+const MUSIC_END_FADE = 0.8;
+
 // ---------------------------------------------------------------------------
 // AudioEngine
 // ---------------------------------------------------------------------------
@@ -51,6 +75,9 @@ export class AudioEngine {
   private speechEngine: SpeechEngine;
   private initialized = false;
   private muted = false;
+
+  /** Null while music is off, which is the default. */
+  private music: ReturnType<typeof createMusicPlayer> = null;
 
   /** Native only: ids of the planned cues that have been played. */
   private playedCueIds: Set<string> = new Set();
@@ -129,6 +156,9 @@ export class AudioEngine {
    */
   async cleanup(): Promise<void> {
     this.speechEngine.stop();
+    // Before the tones: the music plays through their context.
+    await this.music?.dispose();
+    this.music = null;
     await this.toneGenerator.cleanup();
     this.initialized = false;
   }
@@ -150,6 +180,7 @@ export class AudioEngine {
     if (this.toneGenerator instanceof ToneGeneratorWeb) {
       this.toneGenerator.setVolume(muted ? 0 : this.getBeepVolume());
     }
+    this.music?.setVolume(muted ? 0 : 1);
   }
 
   /**
@@ -207,6 +238,63 @@ export class AudioEngine {
   }
 
   // -----------------------------------------------------------------------
+  // Music (web)
+  // -----------------------------------------------------------------------
+
+  /**
+   * Choose the music of this workout, or null for none. Rendering starts at
+   * once, so call this before the workout starts if possible. `initialize()`
+   * must have finished.
+   *
+   * @param atSec Second of the track that is needed first.
+   */
+  loadMusic(spec: TrackSpec | null, atSec: number = 0): void {
+    if (!spec) {
+      void this.music?.dispose();
+      this.music = null;
+      return;
+    }
+    if (!this.music) {
+      if (!(this.toneGenerator instanceof ToneGeneratorWeb)) return;
+      const context = this.toneGenerator.getContext();
+      if (!context) return;
+      this.music = createMusicPlayer({
+        context,
+        prepareSkips: true,
+        onError: (message) => console.warn('[AudioEngine] Music:', message),
+      });
+      this.music?.setVolume(this.muted ? 0 : 1);
+    }
+    this.music?.load(spec);
+    this.music?.prepare(atSec);
+  }
+
+  /** Keep the music in step with the timer. Call on every tick. */
+  syncMusic(target: MusicTarget | null, finished: boolean = false): void {
+    if (!this.music || !(this.toneGenerator instanceof ToneGeneratorWeb)) return;
+    const origin = target ? this.toneGenerator.audioTimeOf(target.originMs) : null;
+    this.music.follow(origin, target?.untilSec ?? null, finished ? MUSIC_END_FADE : undefined);
+  }
+
+  /**
+   * Make room in the music for the planned tones.
+   *
+   * @returns False when the audio is not running yet; call again soon.
+   */
+  syncMusicDucks(cues: PlannedCue[]): boolean {
+    if (!this.music || !(this.toneGenerator instanceof ToneGeneratorWeb)) return true;
+    if (this.toneGenerator.audioTimeOf(Date.now()) === null) return false;
+    const windows = [];
+    for (const cue of cues) {
+      const duck = TONE_DUCKS[cue.tone];
+      const at = this.toneGenerator.audioTimeOf(cue.atMs);
+      if (duck && at !== null) windows.push({ id: cue.id, at, ...duck });
+    }
+    this.music.setDucks(windows);
+    return true;
+  }
+
+  // -----------------------------------------------------------------------
   // Voice
   // -----------------------------------------------------------------------
 
@@ -219,6 +307,7 @@ export class AudioEngine {
   speakCountdown(secondsRemaining: 3 | 2 | 1, voiceEnabled: boolean): void {
     if (this.muted) return;
     if (voiceEnabled) {
+      this.music?.duckForVoice(SPOKEN_NUMBER_SECONDS, VOICE_DUCK_LEVEL);
       this.speechEngine.speakCountdown(secondsRemaining);
     }
   }
@@ -229,6 +318,7 @@ export class AudioEngine {
   speakHalfway(voiceEnabled: boolean): void {
     if (this.muted) return;
     if (voiceEnabled) {
+      this.music?.duckForVoice(SPOKEN_NUMBER_SECONDS, VOICE_DUCK_LEVEL);
       this.speechEngine.speakHalfway();
     }
   }
@@ -242,6 +332,8 @@ export class AudioEngine {
   speakNextInterval(name: string, voiceEnabled: boolean): void {
     if (this.muted) return;
     if (voiceEnabled) {
+      // "Next: Sprint" takes about a second, a long name longer.
+      this.music?.duckForVoice(0.8 + name.length * 0.06, VOICE_DUCK_LEVEL);
       this.speechEngine.speakNextInterval(name);
     }
   }
