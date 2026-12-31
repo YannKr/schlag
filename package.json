@@ -1,6 +1,6 @@
 {
   "name": "schlag",
-  "version": "0.3.4.2",
+  "version": "0.3.5.0",
   "main": "expo-router/entry",
   "scripts": {
     "start": "expo start",

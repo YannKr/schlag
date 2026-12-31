@@ -157,6 +157,9 @@ export function useTimerLoop(): UseTimerLoopReturn {
     // the per-sequence setting.
     const beeps = globalBeepsEnabled && !!sequence?.audio_config.use_builtin_beeps;
     const halfway = !!sequence?.audio_config.halfway_alert;
+    // Web plays the voice from the plan too. Native speaks it in performTick.
+    const voice = isWeb && globalVoiceEnabled && !!sequence?.audio_config.use_voice_countdown;
+    const announceNames = !!sequence?.audio_config.announce_interval_names;
 
     if (isWeb) {
       const state = engine.getState();
@@ -171,6 +174,8 @@ export function useTimerLoop(): UseTimerLoopReturn {
             state.finishAfterRound,
             beeps,
             halfway,
+            voice,
+            announceNames,
             audio.isMuted(),
           ].join('|')
         : '';
@@ -179,7 +184,13 @@ export function useTimerLoop(): UseTimerLoopReturn {
       if (Date.now() - last.at < wait) return;
 
       const done = audio.syncCues(
-        engine.getUpcomingCues({ horizonMs: WEB_CUE_HORIZON_MS, beeps, halfway }),
+        engine.getUpcomingCues({
+          horizonMs: WEB_CUE_HORIZON_MS,
+          beeps,
+          halfway,
+          voice,
+          announceNames,
+        }),
       );
       // Not done: the audio context is not running yet (it is starting, or
       // the browser waits for a tap). An empty key makes the next try soon.
@@ -188,7 +199,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
     }
 
     audio.syncCues(engine.getUpcomingCues({ horizonMs: NATIVE_CUE_HORIZON_MS, beeps, halfway }));
-  }, [globalBeepsEnabled]);
+  }, [globalBeepsEnabled, globalVoiceEnabled]);
 
   // -----------------------------------------------------------------------
   // Voice — spoken as the engine reports each moment

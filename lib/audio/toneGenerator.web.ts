@@ -15,7 +15,8 @@
  */
 
 import type { ToneName } from '@/types';
-import type { PlannedCue } from '@/lib/timer/cuePlan';
+import { isVoiceCue, type PlannedCue } from '@/lib/timer/cuePlan';
+import { VOICE_CLIPS } from './voiceClips';
 
 // ---------------------------------------------------------------------------
 // Tone specifications
@@ -140,7 +141,7 @@ interface ScheduledTone {
   /** AudioContext time the tone was scheduled at. */
   when: number;
 
-  oscillators: OscillatorNode[];
+  sources: AudioScheduledSourceNode[];
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +152,9 @@ export class ToneGeneratorWeb {
   private audioContext: AudioContext | null = null;
   private output: GainNode | null = null;
   private volume = 1;
+  /** Decoded voice clips, by key. */
+  private clips: Map<string, AudioBuffer> = new Map();
+
   private scheduled: Map<string, ScheduledTone> = new Map();
 
   /** Recent values of `currentTime` minus the wall clock (s). */
@@ -194,6 +198,8 @@ export class ToneGeneratorWeb {
       this.audioContext = ctx;
       this.output = output;
       this.initialized = true;
+      // Not awaited: the start tap must go on to unlock the context at once.
+      void this.decodeClips(ctx);
     } catch (error) {
       console.warn('[ToneGeneratorWeb] Failed to create AudioContext:', error);
     }
@@ -299,12 +305,16 @@ export class ToneGeneratorWeb {
       }
 
       // A cue slightly in the past plays at once: a start time before
-      // `currentTime` means "now" to the oscillator.
+      // `currentTime` means "now" to the source.
+      const sources = isVoiceCue(cue.tone)
+        ? this.scheduleClip(cue.tone.slice('say:'.length), when)
+        : this.scheduleTone(cue.tone, when);
+      if (!sources) continue; // clip not decoded yet, the next sync tries again
 
       this.scheduled.set(cue.id, {
         atMs: cue.atMs,
         when,
-        oscillators: this.scheduleTone(cue.tone, when),
+        sources,
       });
     }
 
@@ -404,6 +414,36 @@ export class ToneGeneratorWeb {
     return oscillators;
   }
 
+  private async decodeClips(ctx: AudioContext): Promise<void> {
+    await Promise.all(
+      Object.entries(VOICE_CLIPS).map(async ([key, base64]) => {
+        try {
+          const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+          this.clips.set(key, await ctx.decodeAudioData(bytes.buffer));
+        } catch (error) {
+          console.warn(`[ToneGeneratorWeb] Voice clip "${key}" did not decode:`, error);
+        }
+      }),
+    );
+  }
+
+  /**
+   * Schedule a voice clip. Null when it is not decoded yet. A name that was
+   * not recorded gets the plain "Next up".
+   */
+  private scheduleClip(text: string, when: number): AudioScheduledSourceNode[] | null {
+    const recorded = text.trim().toLowerCase();
+    const key = recorded in VOICE_CLIPS ? recorded : 'next';
+    const buffer = this.clips.get(key);
+    if (!buffer || !this.audioContext || !this.output) return null;
+
+    const source = this.audioContext.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.output);
+    source.start(when);
+    return [source];
+  }
+
   /**
    * The AudioContext time of the instant `nowMs`.
    *
@@ -432,10 +472,10 @@ export class ToneGeneratorWeb {
 
   /** Stop a tone that has not started yet. */
   private cancel(entry: ScheduledTone): void {
-    for (const oscillator of entry.oscillators) {
+    for (const source of entry.sources) {
       try {
-        oscillator.stop();
-        oscillator.disconnect();
+        source.stop();
+        source.disconnect();
       } catch {
         // Already stopped.
       }

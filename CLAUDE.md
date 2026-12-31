@@ -47,7 +47,7 @@ Full PRD: `Schlag_PRD_v1.0.docx` in the repo root.
 
 One tone per moment: `lib/timer/cuePlan.ts` is the only place that decides which tone plays when. At a work-to-work boundary the end double-beep plays and the next interval gets no start beep; a rest ends silently and the next work interval plays its start beep. Web schedules the plan on the audio clock (`ToneGeneratorWeb.syncSchedule`) through one output bus with a soft clip (never a `DynamicsCompressorNode`: Firefox cuts tones off with it); native plays each planned tone on the tick it comes due. `e2e/audio.spec.ts` checks the real output.
 
-Voice countdown (TTS via expo-speech in v1): announces "3... 2... 1..." and "Next: [interval name]."
+Voice countdown: announces "3... 2... 1..." and "Next: [interval name]." Native uses TTS (expo-speech). Web plays recorded clips (`lib/audio/voiceClips.web.ts`, made by `scripts/make-voice-clips.mjs`) from the cue plan; never use browser speech for workout cues, it makes a noise in Firefox.
 
 ### Platform-Specific
 - iOS: `UIApplication.shared.isIdleTimerDisabled = true` during workouts; Live Activity entitlement

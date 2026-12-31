@@ -238,3 +238,61 @@ describe('computeUpcomingCues', () => {
     expect(before.find((c) => c.tone === 'workoutComplete')).toEqual(after[0]);
   });
 });
+
+describe('voice cues', () => {
+  const spoken = (sequence: Sequence, overrides: Partial<CuePlanOptions> = {}, state = makeState()) =>
+    computeUpcomingCues(sequence, state, options({ voice: true, ...overrides }))
+      .filter((cue) => cue.tone.startsWith('say:'))
+      .map((cue) => [cue.tone, cue.atMs - T0]);
+
+  it('counts down and names the next interval, each just after its beep', () => {
+    expect(spoken(makeSequence())).toEqual([
+      ['say:3', 2100],
+      ['say:2', 3100],
+      ['say:1', 4100],
+      ['say:next B', 5230],
+      ['say:3', 7100],
+      ['say:2', 8100],
+      ['say:1', 9100],
+    ]);
+  });
+
+  it('is off unless asked for', () => {
+    expect(spoken(makeSequence(), { voice: false })).toEqual([]);
+  });
+
+  it('still speaks when the beeps are off', () => {
+    expect(spoken(makeSequence(), { beeps: false })).toHaveLength(7);
+  });
+
+  it('names the first interval only when names are announced', () => {
+    expect(spoken(makeSequence(), { announceNames: true })[0]).toEqual(['say:next A', 230]);
+  });
+
+  it('gives a name the same id before and after the boundary, so it plays once', () => {
+    const name = (cues: ReturnType<typeof computeUpcomingCues>) =>
+      cues.find((cue) => cue.tone === 'say:next B');
+    const before = name(computeUpcomingCues(makeSequence(), makeState(), options({ voice: true })));
+    const after = name(
+      computeUpcomingCues(
+        makeSequence(),
+        makeState({ currentIntervalIndex: 1, absoluteStartTime: T0 + 5000 }),
+        options({ voice: true, now: T0 + 5010, announceCurrent: true }),
+      ),
+    );
+    expect(before).toBeDefined();
+    expect(after).toEqual(before);
+  });
+
+  it('does not name an interval too short to be named before its countdown', () => {
+    const sequence = makeSequence();
+    sequence.intervals[1].duration_seconds = 4;
+    expect(spoken(sequence).map(([tone]) => tone)).not.toContain('say:next B');
+  });
+
+  it('says halfway when the alert is on', () => {
+    const sequence = makeSequence();
+    sequence.intervals[0].duration_seconds = 20;
+    expect(spoken(sequence, { halfway: true })).toContainEqual(['say:halfway', 10_100]);
+  });
+});

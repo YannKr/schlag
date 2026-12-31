@@ -340,8 +340,31 @@ test.describe('Audio output', () => {
   test('nothing is spoken when the voice countdown is off', async ({ page }) => {
     const capture = await runProbeWorkout(page);
 
-    // The silent prewarm (one space) is allowed; words are not.
-    expect(capture.spoken.filter((text) => text.trim() !== '')).toEqual([]);
+    expect(capture.spoken).toEqual([]);
+  });
+
+  test('the voice countdown plays recorded clips and no browser speech', async ({ page }) => {
+    const sequence = makeSequence(2);
+    sequence.audio_config.use_voice_countdown = true;
+    sequence.intervals.forEach((interval, i) => {
+      interval.duration_seconds = 5;
+      interval.name = ['Work', 'My own name'][i];
+    });
+    const capture = await runProbeWorkout(page, undefined, sequence);
+
+    // System speech bypasses the output bus and makes a noise in Firefox.
+    expect(capture.spoken).toEqual([]);
+    expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+
+    // A word follows its beep closely, so the two are one longer sound.
+    const durations = capture.events.map((e) => e.durationMs);
+    expect(durations, 'start, 3-2-1, next, 3-2-1, flourish').toHaveLength(9);
+    expect(durations[0], 'the start beep has no word').toBeLessThan(100);
+    for (const i of [1, 2, 3, 5, 6, 7]) {
+      expect(durations[i], `cue ${i} has a word`).toBeGreaterThan(300);
+    }
+    expect(durations[4], 'the boundary announces the next interval').toBeGreaterThan(600);
+    for (const event of capture.events) expect(event.peak).toBeLessThan(1);
   });
 
   test('the cues still play when the page gets no animation frames', async ({ page }) => {

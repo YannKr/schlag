@@ -43,12 +43,6 @@
 **What:** Verify on real hardware: Android Doze/OEM battery optimization can delay DATE-trigger notifications (no SCHEDULE_EXACT_ALARM; test Samsung/Xiaomi); force-quitting mid-workout leaves up to 60 future notifications firing with no in-app cancel path (consider a wall-clock horizon cap or a final summary notification); iOS permission dialog appears while the timer is already counting.
 **Added:** 2026-06-10 via /ship adversarial review
 
-### Voice countdown through Web Audio instead of speech synthesis
-**Priority:** P3
-**What:** Decided 2026-12-04: the voice stays on browser speech synthesis for now. Come back to this only if speech gives trouble again. The change would be: for "3", "2", "1" and "Halfway", play recorded clips as tones in the cue plan, through the same output bus as the beeps. It needs recordings with a licence that allows them in this repository (macOS system voices do not allow it; Piper did not install on Python 3.15), someone to listen to them, and a decision on interval names, which cannot be recorded, and on what the voice picker then controls.
-**Why:** Browser speech synthesis is outside the app's audio path. It ignores the tab mute and the beep volume, it cannot be scheduled ahead (in a background tab the beeps are exact and the voice is up to one second late), it needs a prewarm, and each browser and system voice sounds different. The voice countdown on Firefox was not checked by ear.
-**Added:** 2026-12-04 via beep distortion investigation
-
 ### Check the scheduled beeps on real devices and in a real background tab
 **Priority:** P1
 **What:** 0.3.4.0 was verified in headless Chromium, and by ear in headless Firefox on one Mac. Check on a phone (Safari on iOS, Chrome on Android): beeps on time against the display, beeps continue with the tab in the background and with the screen locked, and the first beep after Start plays. On native, check that each planned tone plays once (`AudioEngine.syncCues`); only mocks cover it.

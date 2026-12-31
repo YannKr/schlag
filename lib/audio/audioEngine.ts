@@ -20,7 +20,7 @@
 
 import { Platform } from 'react-native';
 import type { ToneName } from '@/types';
-import type { PlannedCue } from '@/lib/timer/cuePlan';
+import { isVoiceCue, type PlannedCue } from '@/lib/timer/cuePlan';
 import { useSettingsStore } from '@/stores/settingsStore';
 import { ToneGenerator } from './toneGenerator';
 import { ToneGeneratorWeb } from './toneGenerator.web';
@@ -41,18 +41,6 @@ const NATIVE_PRE_FIRE_MS = 50;
 
 /** Ids of played cues kept on native, so that no cue plays twice. */
 const MAX_PLAYED_IDS = 200;
-
-/**
- * Firefox plays a noise around system speech, which tab mute does not
- * silence, so no workout cue is spoken there.
- */
-function isFirefox(): boolean {
-  return (
-    Platform.OS === 'web' &&
-    typeof navigator !== 'undefined' &&
-    /Firefox\//.test(navigator.userAgent ?? '')
-  );
-}
 
 // ---------------------------------------------------------------------------
 // AudioEngine
@@ -112,21 +100,11 @@ export class AudioEngine {
   }
 
   /**
-   * Resume the Web AudioContext and pre-warm the TTS engine after a user
-   * gesture. No-op on native platforms.
-   *
-   * Web SpeechSynthesis requires a user gesture before the first speak() will
-   * run, so we piggy-back the TTS prewarm on the same gesture that unlocks
-   * Web Audio. This cuts first-utterance latency on web the same way the
-   * cold-start prewarm does on native.
-   * Firefox is excluded, see `isFirefox`.
+   * Resume the Web AudioContext after a user gesture. No-op on native.
    */
   unlockWebAudio(): void {
-    if (Platform.OS === 'web' && this.toneGenerator instanceof ToneGeneratorWeb) {
+    if (this.toneGenerator instanceof ToneGeneratorWeb) {
       this.toneGenerator.unlockAudioContext();
-      if (!isFirefox()) {
-        SpeechEngine.prewarm(this.getActiveVoice());
-      }
     }
   }
 
@@ -189,7 +167,7 @@ export class AudioEngine {
     for (const cue of cues) {
       if (cue.atMs > now + NATIVE_PRE_FIRE_MS || this.playedCueIds.has(cue.id)) continue;
       this.playedCueIds.add(cue.id);
-      if (!this.muted) {
+      if (!this.muted && !isVoiceCue(cue.tone)) {
         this.toneGenerator.playTone(cue.tone, volume).catch(this.logError(cue.tone));
       }
     }
@@ -216,6 +194,10 @@ export class AudioEngine {
   // -----------------------------------------------------------------------
   // Voice
   // -----------------------------------------------------------------------
+  //
+  // Native only. On web the voice is recorded clips in the cue plan. Never
+  // use browser speech for workout cues: it bypasses the output bus, the tab
+  // mute and the volume, and Firefox plays a noise around it.
 
   /**
    * Speak a countdown number via TTS if voice is enabled.
@@ -224,7 +206,7 @@ export class AudioEngine {
    * @param voiceEnabled      Whether TTS voice countdown is active.
    */
   speakCountdown(secondsRemaining: 3 | 2 | 1, voiceEnabled: boolean): void {
-    if (this.muted || isFirefox()) return;
+    if (this.muted || Platform.OS === 'web') return;
     if (voiceEnabled) {
       this.speechEngine.speakCountdown(secondsRemaining);
     }
@@ -234,7 +216,7 @@ export class AudioEngine {
    * Speak "Halfway" via TTS if voice is enabled.
    */
   speakHalfway(voiceEnabled: boolean): void {
-    if (this.muted || isFirefox()) return;
+    if (this.muted || Platform.OS === 'web') return;
     if (voiceEnabled) {
       this.speechEngine.speakHalfway();
     }
@@ -247,7 +229,7 @@ export class AudioEngine {
    * @param voiceEnabled  Whether TTS voice is active for this sequence.
    */
   speakNextInterval(name: string, voiceEnabled: boolean): void {
-    if (this.muted || isFirefox()) return;
+    if (this.muted || Platform.OS === 'web') return;
     if (voiceEnabled) {
       this.speechEngine.speakNextInterval(name);
     }
