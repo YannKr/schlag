@@ -76,6 +76,8 @@ interface Capture {
   events: SoundEvent[];
   /** False when the recorder missed a block; the events cannot be trusted. */
   contiguous: boolean;
+  /** Number of recorded blocks. 0 when the audio clock never ran. */
+  blocks: number;
   /** Text of every speechSynthesis.speak() call. */
   spoken: string[];
 }
@@ -197,7 +199,7 @@ async function readCapture(page: Page): Promise<Capture> {
     const JOIN_MS = 100;
 
     const events: Array<{ startMs: number; durationMs: number; peak: number; maxJump: number }> = [];
-    let contiguous = blocks.length > 0;
+    let contiguous = true;
     let current: { start: number; end: number; peak: number; maxJump: number } | null = null;
     let previous = 0;
 
@@ -242,7 +244,7 @@ async function readCapture(page: Page): Promise<Capture> {
       });
     }
 
-    return { events, contiguous, spoken: tap.spoken };
+    return { events, contiguous, blocks: blocks.length, spoken: tap.spoken };
   });
 }
 
@@ -298,8 +300,13 @@ async function runProbeWorkout(
   return readCapture(page);
 }
 
-function expectCleanWorkout(capture: Capture) {
+function expectRecorded(capture: Capture) {
+  expect(capture.blocks, 'audio was recorded (Firefox needs a sound device)').toBeGreaterThan(0);
   expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+}
+
+function expectCleanWorkout(capture: Capture) {
+  expectRecorded(capture);
 
   const expected = expectedCues();
   expect(
@@ -354,7 +361,7 @@ test.describe('Audio output', () => {
 
     // System speech bypasses the output bus and makes a noise in Firefox.
     expect(capture.spoken).toEqual([]);
-    expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+    expectRecorded(capture);
 
     // A word follows its beep closely, so the two are one longer sound.
     const durations = capture.events.map((e) => e.durationMs);
@@ -406,7 +413,7 @@ test.describe('Audio output', () => {
       makeSequence(DOUBLE_SKIPS * 2 + 4),
     );
 
-    expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+    expectRecorded(capture);
 
     const single = capture.events[0].peak;
     const loudest = Math.max(...capture.events.map((e) => e.peak));
