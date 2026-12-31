@@ -217,6 +217,28 @@ describe('AudioEngine.unlockWebAudio', () => {
     }
   });
 
+  it('speaks no workout cue on Firefox, where system speech makes a noise', () => {
+    mockPlatformOS = 'web';
+    const speak = [mockSpeakCountdown, mockSpeakHalfway, mockSpeakNext];
+    speak.forEach((mock) => mock.mockClear());
+    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+    Object.defineProperty(globalThis, 'navigator', {
+      value: { userAgent: 'Mozilla/5.0 Gecko/20100101 Firefox/150.0' },
+      configurable: true,
+    });
+    try {
+      const engine = new AudioEngine();
+      engine.speakCountdown(3, true);
+      engine.speakHalfway(true);
+      engine.speakNextInterval('Squat', true);
+
+      speak.forEach((mock) => expect(mock).not.toHaveBeenCalled());
+    } finally {
+      if (original) Object.defineProperty(globalThis, 'navigator', original);
+      else delete (globalThis as { navigator?: unknown }).navigator;
+    }
+  });
+
   it('is a no-op on native platforms', () => {
     mockPlatformOS = 'ios';
     const engine = new AudioEngine();

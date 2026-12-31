@@ -8,14 +8,16 @@ import { startWorkout } from './helpers';
  * The unit tests mock the tone generator, so they cannot see what reaches
  * the speakers. These tests record everything the app sends to the Web
  * Audio destination during a real workout and check the signal itself:
- * that it never goes past full scale, that each moment has one cue, and
- * that the cues come at the right time.
+ * that it never goes past full scale, that no tone is cut off with a click,
+ * that each moment has one cue, and that the cues come at the right time.
  *
- * Chromium only: headless Chromium plays no sound. Headless Firefox plays
- * through the speakers of the machine that runs the tests.
+ * Chromium and Firefox, because their audio engines differ: a limiter that
+ * was clean in Chromium made Firefox cut off every beep. The recording is
+ * taken before a silent gain node, so the tests make no sound. WebKit is
+ * left out: its Playwright build delivers no recorder blocks.
  */
 
-test.skip(({ browserName }) => browserName !== 'chromium', 'audio capture runs in Chromium only');
+test.skip(({ browserName }) => browserName === 'webkit', 'audio capture does not run in WebKit');
 
 // ---------------------------------------------------------------------------
 // Fixture: a known sequence, written straight to storage
@@ -63,6 +65,11 @@ interface SoundEvent {
   durationMs: number;
   /** Largest absolute sample value. 1.0 is full scale. */
   peak: number;
+  /**
+   * Largest step between two samples in a row. A clean tone here stays under
+   * 0.07; a tone that is cut off jumps further, which is heard as a click.
+   */
+  maxJump: number;
 }
 
 interface Capture {
@@ -131,7 +138,10 @@ async function installCapture(page: Page, sequence = makeSequence()) {
         tap.sampleRate = this.sampleRate;
 
         const entry = this.createGain();
-        connect.call(entry, this.destination);
+        const silent = this.createGain();
+        silent.gain.value = 0;
+        connect.call(entry, silent);
+        connect.call(silent, this.destination);
         taps.set(this, entry);
 
         // Hold the context until the recorder listens.
@@ -186,9 +196,10 @@ async function readCapture(page: Page): Promise<Capture> {
     // gap and the flourish has 30 ms gaps.
     const JOIN_MS = 100;
 
-    const events: Array<{ startMs: number; durationMs: number; peak: number }> = [];
+    const events: Array<{ startMs: number; durationMs: number; peak: number; maxJump: number }> = [];
     let contiguous = blocks.length > 0;
-    let current: { start: number; end: number; peak: number } | null = null;
+    let current: { start: number; end: number; peak: number; maxJump: number } | null = null;
+    let previous = 0;
 
     for (let b = 0; b < blocks.length; b++) {
       const block = blocks[b];
@@ -197,20 +208,28 @@ async function readCapture(page: Page): Promise<Capture> {
       }
       for (let i = 0; i < block.data.length; i++) {
         const value = Math.abs(block.data[i]);
-        if (value <= SILENCE) continue;
+        const jump = Math.abs(block.data[i] - previous);
+        previous = block.data[i];
+        if (value <= SILENCE) {
+          // The step down to silence belongs to the sound that just ended.
+          if (current) current.maxJump = Math.max(current.maxJump, jump);
+          continue;
+        }
         const t = ((block.frame + i) / sampleRate) * 1000;
         if (current && t - current.end <= JOIN_MS) {
           current.end = t;
           current.peak = Math.max(current.peak, value);
+          current.maxJump = Math.max(current.maxJump, jump);
         } else {
           if (current) {
             events.push({
               startMs: current.start,
               durationMs: current.end - current.start,
               peak: current.peak,
+              maxJump: current.maxJump,
             });
           }
-          current = { start: t, end: t, peak: value };
+          current = { start: t, end: t, peak: value, maxJump: jump };
         }
       }
     }
@@ -219,6 +238,7 @@ async function readCapture(page: Page): Promise<Capture> {
         startMs: current.start,
         durationMs: current.end - current.start,
         peak: current.peak,
+        maxJump: current.maxJump,
       });
     }
 
@@ -252,6 +272,9 @@ function expectedCues(): Array<{ atMs: number; durationMs: number }> {
   }
   return cues;
 }
+
+/** A larger step between samples is a click. The flourish reaches 0.07. */
+const MAX_CLEAN_JUMP = 0.09;
 
 const WORKOUT_MS = INTERVAL_COUNT * INTERVAL_SECONDS * 1000;
 
@@ -299,6 +322,7 @@ function expectCleanWorkout(capture: Capture) {
     expect(Math.abs(event.durationMs - expected[i].durationMs), `cue ${i} length`).toBeLessThanOrEqual(15);
     expect(event.peak, `cue ${i} stays under full scale`).toBeLessThan(1);
     expect(event.peak, `cue ${i} is audible`).toBeGreaterThan(0.3);
+    expect(event.maxJump, `cue ${i} has no click`).toBeLessThan(MAX_CLEAN_JUMP);
   });
 }
 

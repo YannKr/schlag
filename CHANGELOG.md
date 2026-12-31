@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.3.4.2] - 2027-01-01
+
+### Fixed
+- **Firefox: beeps are no longer cut off with a click.** The limiter added in 0.3.4.0 delays the sound by 6 ms, and Firefox drops what is left in that delay when a tone ends. Every beep stopped in the middle of its wave, and the rest played before the next beep. A soft clip with no delay replaces the limiter. The volume is the same.
+- **Firefox: no system speech during a workout.** The system voice makes a noise around spoken cues there. The beeps and the display still give every cue. Recorded clips will replace it.
+
+### Changed
+- The audio output tests also run in Firefox, make no sound, and fail when a tone is cut off.
+
 ## [0.3.4.1] - 2026-12-25
 
 ### Fixed

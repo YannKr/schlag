@@ -5,7 +5,7 @@
  * AudioContext must be "unlocked" by a user gesture (wired to the
  * "Start Workout" button) before any audio can play.
  *
- * Every tone goes through one output bus (gain, then limiter), so tones
+ * Every tone goes through one output bus (gain, then soft clip), so tones
  * that overlap cannot clip. Planned tones are scheduled on the audio clock
  * ahead of time: they stay exact when the page is busy, and they still
  * play when the tab is in the background and gets no animation frames.
@@ -82,13 +82,38 @@ const TONE_SPECS: Record<ToneName, { segments: ToneSegment[]; gapMs: number }> =
 
 /**
  * Gain of the output bus at full beep volume. A single full-scale tone
- * peaks at -6 dBFS, just under the limiter threshold, so single tones pass
- * through the limiter untouched.
+ * enters the soft clip at this level, where the curve stops being straight,
+ * so single tones pass through it undistorted.
  */
 const OUTPUT_GAIN = 0.5;
 
-/** Limiter threshold (dBFS). Only tones that overlap reach it. */
-const LIMITER_THRESHOLD_DB = -5.5;
+/** Output peak of a single tone at full volume (about -3 dBFS). */
+const SINGLE_TONE_PEAK = 0.717;
+
+/**
+ * Transfer curve of the soft clip: straight up to a single tone, then it
+ * bends and stays under full scale. Only tones that overlap reach the bend.
+ *
+ * Do not use a DynamicsCompressorNode here. It delays the signal by 6 ms,
+ * and Firefox drops what is left in that delay when its input goes silent:
+ * every beep was cut off with a click and the rest played before the next.
+ * A curve has no memory, so there is nothing to cut off.
+ */
+function softClipCurve(): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(4097); // odd, so that silence maps to 0
+  const slope = SINGLE_TONE_PEAK / OUTPUT_GAIN;
+  const headroom = 0.98 - SINGLE_TONE_PEAK;
+  for (let i = 0; i < curve.length; i++) {
+    const x = (2 * i) / (curve.length - 1) - 1;
+    const over = Math.abs(x) - OUTPUT_GAIN;
+    curve[i] =
+      over <= 0
+        ? x * slope
+        : Math.sign(x) *
+          (SINGLE_TONE_PEAK + headroom * (1 - Math.exp((-over * slope) / headroom)));
+  }
+  return curve;
+}
 
 /**
  * A scheduled tone is moved when its audio-clock time is off by this (s).
@@ -160,15 +185,11 @@ export class ToneGeneratorWeb {
       const output = ctx.createGain();
       output.gain.value = OUTPUT_GAIN * this.volume;
 
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = LIMITER_THRESHOLD_DB;
-      limiter.knee.value = 0;
-      limiter.ratio.value = 20;
-      limiter.attack.value = 0.001;
-      limiter.release.value = 0.05;
+      const softClip = ctx.createWaveShaper();
+      softClip.curve = softClipCurve();
 
-      output.connect(limiter);
-      limiter.connect(ctx.destination);
+      output.connect(softClip);
+      softClip.connect(ctx.destination);
 
       this.audioContext = ctx;
       this.output = output;

@@ -42,6 +42,18 @@ const NATIVE_PRE_FIRE_MS = 50;
 /** Ids of played cues kept on native, so that no cue plays twice. */
 const MAX_PLAYED_IDS = 200;
 
+/**
+ * Firefox plays a noise around system speech, which tab mute does not
+ * silence, so no workout cue is spoken there.
+ */
+function isFirefox(): boolean {
+  return (
+    Platform.OS === 'web' &&
+    typeof navigator !== 'undefined' &&
+    /Firefox\//.test(navigator.userAgent ?? '')
+  );
+}
+
 // ---------------------------------------------------------------------------
 // AudioEngine
 // ---------------------------------------------------------------------------
@@ -107,17 +119,12 @@ export class AudioEngine {
    * run, so we piggy-back the TTS prewarm on the same gesture that unlocks
    * Web Audio. This cuts first-utterance latency on web the same way the
    * cold-start prewarm does on native.
-   * Firefox is excluded, see below.
+   * Firefox is excluded, see `isFirefox`.
    */
   unlockWebAudio(): void {
     if (Platform.OS === 'web' && this.toneGenerator instanceof ToneGeneratorWeb) {
       this.toneGenerator.unlockAudioContext();
-      // Firefox plays the zero-volume prewarm utterance as an audible glitch
-      // through the OS voice, and tab mute does not silence it. Firefox does
-      // not need a gesture to unlock speech, so skip the prewarm there.
-      const isFirefox =
-        typeof navigator !== 'undefined' && /Firefox\//.test(navigator.userAgent ?? '');
-      if (!isFirefox) {
+      if (!isFirefox()) {
         SpeechEngine.prewarm(this.getActiveVoice());
       }
     }
@@ -217,7 +224,7 @@ export class AudioEngine {
    * @param voiceEnabled      Whether TTS voice countdown is active.
    */
   speakCountdown(secondsRemaining: 3 | 2 | 1, voiceEnabled: boolean): void {
-    if (this.muted) return;
+    if (this.muted || isFirefox()) return;
     if (voiceEnabled) {
       this.speechEngine.speakCountdown(secondsRemaining);
     }
@@ -227,7 +234,7 @@ export class AudioEngine {
    * Speak "Halfway" via TTS if voice is enabled.
    */
   speakHalfway(voiceEnabled: boolean): void {
-    if (this.muted) return;
+    if (this.muted || isFirefox()) return;
     if (voiceEnabled) {
       this.speechEngine.speakHalfway();
     }
@@ -240,7 +247,7 @@ export class AudioEngine {
    * @param voiceEnabled  Whether TTS voice is active for this sequence.
    */
   speakNextInterval(name: string, voiceEnabled: boolean): void {
-    if (this.muted) return;
+    if (this.muted || isFirefox()) return;
     if (voiceEnabled) {
       this.speechEngine.speakNextInterval(name);
     }
