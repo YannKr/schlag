@@ -673,13 +673,18 @@ export default function SettingsScreen() {
           onValueChange={handleVoiceToggle}
         />
         <Divider />
-        <ActionRow
-          label="Voice"
-          value={selectedVoiceName}
-          onPress={handleOpenVoicePicker}
-          accessibilityLabel={`Voice, ${selectedVoiceName}`}
-        />
-        <Divider />
+        {/* The web app plays recorded clips, so there is no voice to pick. */}
+        {Platform.OS !== 'web' && (
+          <>
+            <ActionRow
+              label="Voice"
+              value={selectedVoiceName}
+              onPress={handleOpenVoicePicker}
+              accessibilityLabel={`Voice, ${selectedVoiceName}`}
+            />
+            <Divider />
+          </>
+        )}
         <VolumeRow
           label="Beep volume"
           value={settings.beepVolume}

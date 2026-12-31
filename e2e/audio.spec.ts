@@ -8,14 +8,16 @@ import { startWorkout } from './helpers';
  * The unit tests mock the tone generator, so they cannot see what reaches
  * the speakers. These tests record everything the app sends to the Web
  * Audio destination during a real workout and check the signal itself:
- * that it never goes past full scale, that each moment has one cue, and
- * that the cues come at the right time.
+ * that it never goes past full scale, that no tone is cut off with a click,
+ * that each moment has one cue, and that the cues come at the right time.
  *
- * Chromium only: headless Chromium plays no sound. Headless Firefox plays
- * through the speakers of the machine that runs the tests.
+ * Chromium and Firefox, because their audio engines differ: a limiter that
+ * was clean in Chromium made Firefox cut off every beep. The recording is
+ * taken before a silent gain node, so the tests make no sound. WebKit is
+ * left out: its Playwright build delivers no recorder blocks.
  */
 
-test.skip(({ browserName }) => browserName !== 'chromium', 'audio capture runs in Chromium only');
+test.skip(({ browserName }) => browserName === 'webkit', 'audio capture does not run in WebKit');
 
 // ---------------------------------------------------------------------------
 // Fixture: a known sequence, written straight to storage
@@ -63,12 +65,19 @@ interface SoundEvent {
   durationMs: number;
   /** Largest absolute sample value. 1.0 is full scale. */
   peak: number;
+  /**
+   * Largest step between two samples in a row. A clean tone here stays under
+   * 0.07; a tone that is cut off jumps further, which is heard as a click.
+   */
+  maxJump: number;
 }
 
 interface Capture {
   events: SoundEvent[];
   /** False when the recorder missed a block; the events cannot be trusted. */
   contiguous: boolean;
+  /** Number of recorded blocks. 0 when the audio clock never ran. */
+  blocks: number;
   /** Text of every speechSynthesis.speak() call. */
   spoken: string[];
 }
@@ -83,8 +92,8 @@ interface Capture {
  * the main thread and drops blocks on a slow machine.) The context is held
  * suspended until the recorder is in place, so the first beep is on record.
  */
-async function installCapture(page: Page, sequence = makeSequence()) {
-  await page.addInitScript((seq) => {
+async function installCapture(page: Page, sequence = makeSequence(), deviceDelayMs = 0) {
+  await page.addInitScript(([seq, delayMs]) => {
     // react-native-mmkv on web: "<instance id>\\<key>" in localStorage.
     localStorage.setItem('schlag-storage\\schlag.sequences', JSON.stringify([seq]));
 
@@ -131,12 +140,16 @@ async function installCapture(page: Page, sequence = makeSequence()) {
         tap.sampleRate = this.sampleRate;
 
         const entry = this.createGain();
-        connect.call(entry, this.destination);
+        const silent = this.createGain();
+        silent.gain.value = 0;
+        connect.call(entry, silent);
+        connect.call(silent, this.destination);
         taps.set(this, entry);
 
         // Hold the context until the recorder listens.
         const resume = super.resume.bind(this);
-        const ready = this.audioWorklet.addModule(recorderUrl).then(() => {
+        const ready = this.audioWorklet.addModule(recorderUrl).then(async () => {
+          await new Promise((done) => setTimeout(done, delayMs));
           const recorder = new AudioWorkletNode(this, 'tap-recorder', {
             numberOfInputs: 1,
             numberOfOutputs: 0,
@@ -164,7 +177,7 @@ async function installCapture(page: Page, sequence = makeSequence()) {
         speak(utterance);
       };
     }
-  }, sequence);
+  }, [sequence, deviceDelayMs] as const);
 }
 
 /** Reduce the recording to its separate sounds. Runs in the page. */
@@ -186,9 +199,10 @@ async function readCapture(page: Page): Promise<Capture> {
     // gap and the flourish has 30 ms gaps.
     const JOIN_MS = 100;
 
-    const events: Array<{ startMs: number; durationMs: number; peak: number }> = [];
-    let contiguous = blocks.length > 0;
-    let current: { start: number; end: number; peak: number } | null = null;
+    const events: Array<{ startMs: number; durationMs: number; peak: number; maxJump: number }> = [];
+    let contiguous = true;
+    let current: { start: number; end: number; peak: number; maxJump: number } | null = null;
+    let previous = 0;
 
     for (let b = 0; b < blocks.length; b++) {
       const block = blocks[b];
@@ -197,20 +211,28 @@ async function readCapture(page: Page): Promise<Capture> {
       }
       for (let i = 0; i < block.data.length; i++) {
         const value = Math.abs(block.data[i]);
-        if (value <= SILENCE) continue;
+        const jump = Math.abs(block.data[i] - previous);
+        previous = block.data[i];
+        if (value <= SILENCE) {
+          // The step down to silence belongs to the sound that just ended.
+          if (current) current.maxJump = Math.max(current.maxJump, jump);
+          continue;
+        }
         const t = ((block.frame + i) / sampleRate) * 1000;
         if (current && t - current.end <= JOIN_MS) {
           current.end = t;
           current.peak = Math.max(current.peak, value);
+          current.maxJump = Math.max(current.maxJump, jump);
         } else {
           if (current) {
             events.push({
               startMs: current.start,
               durationMs: current.end - current.start,
               peak: current.peak,
+              maxJump: current.maxJump,
             });
           }
-          current = { start: t, end: t, peak: value };
+          current = { start: t, end: t, peak: value, maxJump: jump };
         }
       }
     }
@@ -219,10 +241,11 @@ async function readCapture(page: Page): Promise<Capture> {
         startMs: current.start,
         durationMs: current.end - current.start,
         peak: current.peak,
+        maxJump: current.maxJump,
       });
     }
 
-    return { events, contiguous, spoken: tap.spoken };
+    return { events, contiguous, blocks: blocks.length, spoken: tap.spoken };
   });
 }
 
@@ -253,6 +276,9 @@ function expectedCues(): Array<{ atMs: number; durationMs: number }> {
   return cues;
 }
 
+/** A larger step between samples is a click. The flourish reaches 0.07. */
+const MAX_CLEAN_JUMP = 0.09;
+
 const WORKOUT_MS = INTERVAL_COUNT * INTERVAL_SECONDS * 1000;
 
 /** Length of the default get-ready countdown (ms). */
@@ -263,8 +289,9 @@ async function runProbeWorkout(
   page: Page,
   afterStart?: () => Promise<void>,
   sequence = makeSequence(),
+  deviceDelayMs = 0,
 ): Promise<Capture> {
-  await installCapture(page, sequence);
+  await installCapture(page, sequence, deviceDelayMs);
   await page.goto('/');
   await page.waitForLoadState('networkidle');
   await startWorkout(page, SEQUENCE_NAME);
@@ -275,8 +302,13 @@ async function runProbeWorkout(
   return readCapture(page);
 }
 
-function expectCleanWorkout(capture: Capture) {
+function expectRecorded(capture: Capture) {
+  expect(capture.blocks, 'audio was recorded (Firefox needs a sound device)').toBeGreaterThan(0);
   expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+}
+
+function expectCleanWorkout(capture: Capture) {
+  expectRecorded(capture);
 
   const expected = expectedCues();
   expect(
@@ -299,6 +331,7 @@ function expectCleanWorkout(capture: Capture) {
     expect(Math.abs(event.durationMs - expected[i].durationMs), `cue ${i} length`).toBeLessThanOrEqual(15);
     expect(event.peak, `cue ${i} stays under full scale`).toBeLessThan(1);
     expect(event.peak, `cue ${i} is audible`).toBeGreaterThan(0.3);
+    expect(event.maxJump, `cue ${i} has no click`).toBeLessThan(MAX_CLEAN_JUMP);
   });
 }
 
@@ -313,11 +346,42 @@ test.describe('Audio output', () => {
     expectCleanWorkout(capture);
   });
 
+  test('the first beep plays when the sound device is slow to start', async ({ page }) => {
+    // Bluetooth headphones and CI machines need a second or more. The app
+    // must open the device during GET READY, not when the first beep is due.
+    const capture = await runProbeWorkout(page, undefined, makeSequence(), 1500);
+
+    expectCleanWorkout(capture);
+  });
+
   test('nothing is spoken when the voice countdown is off', async ({ page }) => {
     const capture = await runProbeWorkout(page);
 
-    // The silent prewarm (one space) is allowed; words are not.
-    expect(capture.spoken.filter((text) => text.trim() !== '')).toEqual([]);
+    expect(capture.spoken).toEqual([]);
+  });
+
+  test('the voice countdown plays recorded clips and no browser speech', async ({ page }) => {
+    const sequence = makeSequence(2);
+    sequence.audio_config.use_voice_countdown = true;
+    sequence.intervals.forEach((interval, i) => {
+      interval.duration_seconds = 5;
+      interval.name = ['Work', 'My own name'][i];
+    });
+    const capture = await runProbeWorkout(page, undefined, sequence);
+
+    // System speech bypasses the output bus and makes a noise in Firefox.
+    expect(capture.spoken).toEqual([]);
+    expectRecorded(capture);
+
+    // A word follows its beep closely, so the two are one longer sound.
+    const durations = capture.events.map((e) => e.durationMs);
+    expect(durations, 'start, 3-2-1, next, 3-2-1, flourish').toHaveLength(9);
+    expect(durations[0], 'the start beep has no word').toBeLessThan(100);
+    for (const i of [1, 2, 3, 5, 6, 7]) {
+      expect(durations[i], `cue ${i} has a word`).toBeGreaterThan(300);
+    }
+    expect(durations[4], 'the boundary announces the next interval').toBeGreaterThan(600);
+    for (const event of capture.events) expect(event.peak).toBeLessThan(1);
   });
 
   test('the cues still play when the page gets no animation frames', async ({ page }) => {
@@ -359,7 +423,7 @@ test.describe('Audio output', () => {
       makeSequence(DOUBLE_SKIPS * 2 + 4),
     );
 
-    expect(capture.contiguous, 'the recorder missed a block').toBe(true);
+    expectRecorded(capture);
 
     const single = capture.events[0].peak;
     const loudest = Math.max(...capture.events.map((e) => e.peak));

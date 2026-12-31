@@ -6,6 +6,9 @@
  * build can schedule tones on the audio clock ahead of time and the native
  * build can fire them from its tick loop. Both read the same plan.
  *
+ * On web the plan also holds the voice: recorded clips that start just after
+ * the beep of their moment. Native speaks from its tick loop instead.
+ *
  * RULE: one tone per moment. Two tones of the same pitch at full scale sum
  * past full scale and clip.
  *   - A work interval that ends with more to come plays the end double-beep.
@@ -30,7 +33,14 @@ export interface PlannedCue {
   /** Epoch ms at which the tone starts. */
   atMs: number;
 
-  tone: ToneName;
+  tone: ToneName | VoiceCue;
+}
+
+/** A recorded voice cue: "say:" and what to say ("3", "halfway", "next <name>"). */
+export type VoiceCue = `say:${string}`;
+
+export function isVoiceCue(tone: ToneName | VoiceCue): tone is VoiceCue {
+  return tone.startsWith('say:');
 }
 
 export interface CuePlanOptions {
@@ -45,6 +55,15 @@ export interface CuePlanOptions {
 
   /** The halfway beep is on for this sequence. */
   halfway: boolean;
+
+  /** Plan the voice cues too (web only, global AND sequence setting). */
+  voice?: boolean;
+
+  /** Also name an interval that no boundary announced (first, skipped to). */
+  announceNames?: boolean;
+
+  /** The current interval was reached by auto-advance, which names it. */
+  announceCurrent?: boolean;
 
   /**
    * The current interval plays a start beep: it is the first interval, the
@@ -81,6 +100,13 @@ const COUNTDOWN_TONES: ReadonlyArray<readonly [number, ToneName]> = [
   [2, 'countdown2'],
   [1, 'countdown1'],
 ];
+
+/** A voice cue starts this long after its moment (ms), when the beep is over. */
+export const VOICE_AFTER_BEEP_MS = 100;
+export const VOICE_AFTER_DOUBLE_BEEP_MS = 230;
+
+/** Intervals shorter than this are not named: the countdown would talk over it. */
+const NAME_MIN_SECONDS = 5;
 
 /** Intervals shorter than this get no halfway beep (seconds). */
 const HALFWAY_MIN_SECONDS = 10;
@@ -127,10 +153,22 @@ export function computeUpcomingCues(
   }
 
   const cues: PlannedCue[] = [];
-  const add = (kind: string, atMs: number, tone: ToneName): void => {
+  const add = (kind: string, atMs: number, tone: ToneName | VoiceCue): void => {
     if (atMs < now - CUE_STALE_MS || atMs > now + horizonMs) return;
     cues.push({ id: idAt(pos, kind), atMs, tone });
   };
+
+  const { voice = false } = options;
+  // The same id from the boundary before and from the start of the interval,
+  // so an interval is named once.
+  const addName = (at: TimelinePosition, atMs: number): void => {
+    if (!voice || durationMsAt(at) < NAME_MIN_SECONDS * 1000) return;
+    const name = at.isRestBetweenSets ? 'Rest' : sequence.intervals[at.intervalIndex].name;
+    const sayMs = atMs + VOICE_AFTER_DOUBLE_BEEP_MS;
+    if (sayMs < now - CUE_STALE_MS || sayMs > now + horizonMs) return;
+    cues.push({ id: idAt(at, 'name'), atMs: sayMs, tone: `say:next ${name}` });
+  };
+  if (options.announceCurrent || options.announceNames) addName(pos, startMs);
 
   const { justEnded } = options;
   if (beeps && justEnded && justEnded.atMs >= now - CUE_STALE_MS) {
@@ -167,6 +205,17 @@ export function computeUpcomingCues(
       }
     }
 
+    if (voice) {
+      for (const [seconds] of COUNTDOWN_TONES) {
+        if (seconds * 1000 < durationMs) {
+          add(`say${seconds}`, endMs - seconds * 1000 + VOICE_AFTER_BEEP_MS, `say:${seconds}`);
+        }
+      }
+      if (halfway && !pos.isRestBetweenSets && durationMs >= HALFWAY_MIN_SECONDS * 1000) {
+        add('say-halfway', startMs + durationMs / 2 + VOICE_AFTER_BEEP_MS, 'say:halfway');
+      }
+    }
+
     if (next === null) {
       add('end', endMs, 'workoutComplete');
       break;
@@ -174,6 +223,7 @@ export function computeUpcomingCues(
     if (beeps && !pos.isRestBetweenSets) {
       add('end', endMs, 'intervalEnd');
     }
+    addName(next, endMs);
 
     // Auto-advance OFF: the timer stops at the boundary until the user
     // taps, so later cues have no time yet.

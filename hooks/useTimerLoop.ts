@@ -71,6 +71,12 @@ const WEB_BACKGROUND_TICK_MS = 1000;
 const SESSION_STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface UseTimerLoopReturn {
+  /**
+   * Web: open the sound device ahead of start(). Some devices need a second
+   * or more, and the first beep is due the moment the workout starts.
+   */
+  prepareAudio: () => void;
+
   /** Current timer snapshot, or null when no workout is active. */
   tickData: TimerTickData | null;
 
@@ -157,6 +163,9 @@ export function useTimerLoop(): UseTimerLoopReturn {
     // the per-sequence setting.
     const beeps = globalBeepsEnabled && !!sequence?.audio_config.use_builtin_beeps;
     const halfway = !!sequence?.audio_config.halfway_alert;
+    // Web plays the voice from the plan too. Native speaks it in performTick.
+    const voice = isWeb && globalVoiceEnabled && !!sequence?.audio_config.use_voice_countdown;
+    const announceNames = !!sequence?.audio_config.announce_interval_names;
 
     if (isWeb) {
       const state = engine.getState();
@@ -171,6 +180,8 @@ export function useTimerLoop(): UseTimerLoopReturn {
             state.finishAfterRound,
             beeps,
             halfway,
+            voice,
+            announceNames,
             audio.isMuted(),
           ].join('|')
         : '';
@@ -179,7 +190,13 @@ export function useTimerLoop(): UseTimerLoopReturn {
       if (Date.now() - last.at < wait) return;
 
       const done = audio.syncCues(
-        engine.getUpcomingCues({ horizonMs: WEB_CUE_HORIZON_MS, beeps, halfway }),
+        engine.getUpcomingCues({
+          horizonMs: WEB_CUE_HORIZON_MS,
+          beeps,
+          halfway,
+          voice,
+          announceNames,
+        }),
       );
       // Not done: the audio context is not running yet (it is starting, or
       // the browser waits for a tap). An empty key makes the next try soon.
@@ -188,7 +205,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
     }
 
     audio.syncCues(engine.getUpcomingCues({ horizonMs: NATIVE_CUE_HORIZON_MS, beeps, halfway }));
-  }, [globalBeepsEnabled]);
+  }, [globalBeepsEnabled, globalVoiceEnabled]);
 
   // -----------------------------------------------------------------------
   // Voice — spoken as the engine reports each moment
@@ -348,6 +365,15 @@ export function useTimerLoop(): UseTimerLoopReturn {
   // -----------------------------------------------------------------------
   // Public controls
   // -----------------------------------------------------------------------
+
+  const prepareAudio = useCallback(() => {
+    if (Platform.OS !== 'web') return;
+    const audio = audioRef.current;
+    audio
+      .initialize()
+      .then(() => audio.unlockWebAudio())
+      .catch(() => {});
+  }, []);
 
   const start = useCallback(
     async (sequence: Sequence) => {
@@ -564,6 +590,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
 
   return {
     tickData,
+    prepareAudio,
     start,
     restore,
     pause,

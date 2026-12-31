@@ -1767,7 +1767,7 @@ describe('TimerEngine.getUpcomingCues', () => {
   const PLAN = { horizonMs: 600_000, beeps: true, halfway: false };
 
   /** Tones planned at the start of the current interval. */
-  function tonesAtCurrentStart(): ToneName[] {
+  function tonesAtCurrentStart(): string[] {
     const state = engine.getState()!;
     const startMs = state.absoluteStartTime + state.pausedElapsed;
     return engine

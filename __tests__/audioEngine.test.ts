@@ -168,61 +168,31 @@ describe('AudioEngine.initialize', () => {
 });
 
 describe('AudioEngine.unlockWebAudio', () => {
-  it('unlocks AudioContext and prewarms TTS on web with the active voice', () => {
+  it('unlocks the AudioContext on web', () => {
     mockPlatformOS = 'web';
-    mockSelectedVoiceId = 'voice-X';
-    const engine = new AudioEngine();
-    engine.unlockWebAudio();
-
+    new AudioEngine().unlockWebAudio();
     expect(mockWebUnlock).toHaveBeenCalledTimes(1);
-    expect(mockPrewarm).toHaveBeenCalledWith('voice-X');
-  });
-
-  it('reads the active voice fresh on every call', () => {
-    mockPlatformOS = 'web';
-    mockSelectedVoiceId = 'voice-A';
-    const engine = new AudioEngine();
-    engine.unlockWebAudio();
-    expect(mockPrewarm).toHaveBeenLastCalledWith('voice-A');
-
-    mockSelectedVoiceId = 'voice-B';
-    engine.unlockWebAudio();
-    expect(mockPrewarm).toHaveBeenLastCalledWith('voice-B');
-  });
-
-  it('passes through null voice when no voice is selected', () => {
-    mockPlatformOS = 'web';
-    mockSelectedVoiceId = null;
-    const engine = new AudioEngine();
-    engine.unlockWebAudio();
-    expect(mockPrewarm).toHaveBeenCalledWith(null);
-  });
-
-  it('skips the TTS prewarm on Firefox, where the silent utterance is audible', () => {
-    mockPlatformOS = 'web';
-    const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
-    Object.defineProperty(globalThis, 'navigator', {
-      value: { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:150.0) Gecko/20100101 Firefox/150.0' },
-      configurable: true,
-    });
-    try {
-      const engine = new AudioEngine();
-      engine.unlockWebAudio();
-
-      expect(mockWebUnlock).toHaveBeenCalledTimes(1);
-      expect(mockPrewarm).not.toHaveBeenCalled();
-    } finally {
-      if (original) Object.defineProperty(globalThis, 'navigator', original);
-      else delete (globalThis as { navigator?: unknown }).navigator;
-    }
   });
 
   it('is a no-op on native platforms', () => {
     mockPlatformOS = 'ios';
+    new AudioEngine().unlockWebAudio();
+    expect(mockWebUnlock).not.toHaveBeenCalled();
+  });
+});
+
+describe('AudioEngine voice on web', () => {
+  it('never uses system speech, not even to warm it up', () => {
+    mockPlatformOS = 'web';
     const engine = new AudioEngine();
     engine.unlockWebAudio();
-    expect(mockWebUnlock).not.toHaveBeenCalled();
-    expect(mockPrewarm).not.toHaveBeenCalled();
+    engine.speakCountdown(3, true);
+    engine.speakHalfway(true);
+    engine.speakNextInterval('Squat', true);
+
+    for (const mock of [mockPrewarm, mockSpeakCountdown, mockSpeakHalfway, mockSpeakNext]) {
+      expect(mock).not.toHaveBeenCalled();
+    }
   });
 });
 

@@ -106,6 +106,9 @@ export class TimerEngine {
   /** Whether the current interval plays a start beep. See CuePlanOptions. */
   private startCueForCurrent = false;
 
+  /** Whether auto-advance reached the current interval. See CuePlanOptions. */
+  private announceCurrent = false;
+
   /** End double-beep of the interval just left by auto-advance, if any. */
   private justEndedCue: PlannedCue | null = null;
 
@@ -129,6 +132,7 @@ export class TimerEngine {
     this.pendingEndContext = null;
     this.cueIdPrefix = `w${++runCounter}-`;
     this.startCueForCurrent = true;
+    this.announceCurrent = false;
     this.justEndedCue = null;
 
     this.state = {
@@ -188,6 +192,7 @@ export class TimerEngine {
     // No end beep sounded, so the interval the user skipped to gets its
     // start beep.
     this.startCueForCurrent = true;
+    this.announceCurrent = false;
     this.justEndedCue = null;
 
     // advanceToNext() always sets 'running'. Skipping while paused used to
@@ -306,6 +311,7 @@ export class TimerEngine {
       // A rest ends without a beep, so the interval after it plays its
       // start beep. After a work interval the end double-beep stands in.
       this.startCueForCurrent = this.state.isRestBetweenSets;
+      this.announceCurrent = true;
       this.justEndedCue = this.state.isRestBetweenSets
         ? null
         : {
@@ -508,12 +514,15 @@ export class TimerEngine {
     horizonMs: number;
     beeps: boolean;
     halfway: boolean;
+    voice?: boolean;
+    announceNames?: boolean;
   }): PlannedCue[] {
     if (!this.state || !this.sequence) return [];
     return computeUpcomingCues(this.sequence, this.state, {
       ...options,
       now: Date.now(),
       startCueForCurrent: this.startCueForCurrent,
+      announceCurrent: this.announceCurrent,
       justEnded: this.justEndedCue,
       idPrefix: this.cueIdPrefix,
     });
@@ -583,6 +592,7 @@ export class TimerEngine {
     this.pendingEndContext = null;
     this.cueIdPrefix = `w${++runCounter}-`;
     this.startCueForCurrent = false;
+    this.announceCurrent = false;
     this.justEndedCue = null;
 
     // If the session was running when saved, we need to account for the
