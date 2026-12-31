@@ -6,6 +6,7 @@
 - **Web: the voice countdown plays recorded clips.** "3", "2", "1", "Halfway" and "Next: ..." no longer use the browser's system speech, which makes a noise in Firefox and ignores tab mute and the beep volume. The clips play through the same output as the beeps, on time, also in a background tab and offline. Each word starts just after its beep.
 - Web: interval names from the built-in templates are spoken. Any other name is announced as "Next up". An interval shorter than 5 seconds is not announced, because the countdown would talk over it.
 - Web: the voice picker is gone from Settings, and the beep volume also sets the voice volume. The mobile app still uses the system voice.
+- `npm run deploy` publishes the new script first and the page that uses it second (`scripts/deploy-web.mjs`). In one step, an early visitor could make Cloudflare cache a wrong file under the script's address, which took the site down for a few minutes during this release.
 
 ### Added
 - `scripts/make-voice-clips.mjs` makes the clips with Kokoro-82M (Apache-2.0 weights) through OpenRouter.
