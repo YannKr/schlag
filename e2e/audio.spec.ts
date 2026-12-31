@@ -92,8 +92,8 @@ interface Capture {
  * the main thread and drops blocks on a slow machine.) The context is held
  * suspended until the recorder is in place, so the first beep is on record.
  */
-async function installCapture(page: Page, sequence = makeSequence()) {
-  await page.addInitScript((seq) => {
+async function installCapture(page: Page, sequence = makeSequence(), deviceDelayMs = 0) {
+  await page.addInitScript(([seq, delayMs]) => {
     // react-native-mmkv on web: "<instance id>\\<key>" in localStorage.
     localStorage.setItem('schlag-storage\\schlag.sequences', JSON.stringify([seq]));
 
@@ -148,7 +148,8 @@ async function installCapture(page: Page, sequence = makeSequence()) {
 
         // Hold the context until the recorder listens.
         const resume = super.resume.bind(this);
-        const ready = this.audioWorklet.addModule(recorderUrl).then(() => {
+        const ready = this.audioWorklet.addModule(recorderUrl).then(async () => {
+          await new Promise((done) => setTimeout(done, delayMs));
           const recorder = new AudioWorkletNode(this, 'tap-recorder', {
             numberOfInputs: 1,
             numberOfOutputs: 0,
@@ -176,7 +177,7 @@ async function installCapture(page: Page, sequence = makeSequence()) {
         speak(utterance);
       };
     }
-  }, sequence);
+  }, [sequence, deviceDelayMs] as const);
 }
 
 /** Reduce the recording to its separate sounds. Runs in the page. */
@@ -288,8 +289,9 @@ async function runProbeWorkout(
   page: Page,
   afterStart?: () => Promise<void>,
   sequence = makeSequence(),
+  deviceDelayMs = 0,
 ): Promise<Capture> {
-  await installCapture(page, sequence);
+  await installCapture(page, sequence, deviceDelayMs);
   await page.goto('/');
   await page.waitForLoadState('networkidle');
   await startWorkout(page, SEQUENCE_NAME);
@@ -340,6 +342,14 @@ function expectCleanWorkout(capture: Capture) {
 test.describe('Audio output', () => {
   test('a workout plays one clean cue for each moment, on time', async ({ page }) => {
     const capture = await runProbeWorkout(page);
+
+    expectCleanWorkout(capture);
+  });
+
+  test('the first beep plays when the sound device is slow to start', async ({ page }) => {
+    // Bluetooth headphones and CI machines need a second or more. The app
+    // must open the device during GET READY, not when the first beep is due.
+    const capture = await runProbeWorkout(page, undefined, makeSequence(), 1500);
 
     expectCleanWorkout(capture);
   });

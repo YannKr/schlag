@@ -71,6 +71,12 @@ const WEB_BACKGROUND_TICK_MS = 1000;
 const SESSION_STALE_MS = 24 * 60 * 60 * 1000;
 
 export interface UseTimerLoopReturn {
+  /**
+   * Web: open the sound device ahead of start(). Some devices need a second
+   * or more, and the first beep is due the moment the workout starts.
+   */
+  prepareAudio: () => void;
+
   /** Current timer snapshot, or null when no workout is active. */
   tickData: TimerTickData | null;
 
@@ -360,6 +366,15 @@ export function useTimerLoop(): UseTimerLoopReturn {
   // Public controls
   // -----------------------------------------------------------------------
 
+  const prepareAudio = useCallback(() => {
+    if (Platform.OS !== 'web') return;
+    const audio = audioRef.current;
+    audio
+      .initialize()
+      .then(() => audio.unlockWebAudio())
+      .catch(() => {});
+  }, []);
+
   const start = useCallback(
     async (sequence: Sequence) => {
       const audio = audioRef.current;
@@ -575,6 +590,7 @@ export function useTimerLoop(): UseTimerLoopReturn {
 
   return {
     tickData,
+    prepareAudio,
     start,
     restore,
     pause,

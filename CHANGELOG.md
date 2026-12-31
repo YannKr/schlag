@@ -1,5 +1,10 @@
 # Changelog
 
+## [0.3.5.1] - 2027-01-01
+
+### Fixed
+- **Web: the first beep plays when the sound device is slow to start.** The app opened the device at the moment the first beep was due. A device that needs more than half a second, which can include Bluetooth headphones, lost that beep. The app now opens it when GET READY starts.
+
 ## [0.3.5.0] - 2027-01-01
 
 ### Changed

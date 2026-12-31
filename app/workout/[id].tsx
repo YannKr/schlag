@@ -567,6 +567,7 @@ export default function WorkoutScreen() {
         if (!restored) {
           const readySecs = settings.getReadySeconds;
           if (readySecs > 0) {
+            timerLoop.prepareAudio();
             setGetReadyRemaining(readySecs);
           } else {
             return timerLoop.start(sequence);
